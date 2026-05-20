@@ -79,7 +79,6 @@ browser.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
     videoTitle.textContent = 'Unsupported website';
     setStatus('error', 'Navigate to a media site');
   }
-
 });
 
 // Restore state from background
@@ -88,24 +87,31 @@ browser.runtime.sendMessage({ type: 'get_state' }).then((state: DownloadState) =
 });
 
 // Load settings
-browser.storage.local.get(['customDownloadPath', 'alwaysConvertTwitter', 'alwaysDownloadSubtitles', 'alwaysNormalizeAudio']).then((res) => {
-  if (res.customDownloadPath) {
-    customDownloadPath = res.customDownloadPath;
-    downloadPathInput.value = customDownloadPath;
-  }
-  if (res.alwaysConvertTwitter) {
-    alwaysConvertTwitter = true;
-    twitterToggle.checked = true;
-  }
-  if (res.alwaysDownloadSubtitles) {
-    alwaysDownloadSubtitles = true;
-    subtitlesToggle.checked = true;
-  }
-  if (res.alwaysNormalizeAudio) {
-    alwaysNormalizeAudio = true;
-    normalizeToggle.checked = true;
-  }
-});
+browser.storage.local
+  .get([
+    'customDownloadPath',
+    'alwaysConvertTwitter',
+    'alwaysDownloadSubtitles',
+    'alwaysNormalizeAudio',
+  ])
+  .then((res) => {
+    if (res.customDownloadPath) {
+      customDownloadPath = res.customDownloadPath;
+      downloadPathInput.value = customDownloadPath;
+    }
+    if (res.alwaysConvertTwitter) {
+      alwaysConvertTwitter = true;
+      twitterToggle.checked = true;
+    }
+    if (res.alwaysDownloadSubtitles) {
+      alwaysDownloadSubtitles = true;
+      subtitlesToggle.checked = true;
+    }
+    if (res.alwaysNormalizeAudio) {
+      alwaysNormalizeAudio = true;
+      normalizeToggle.checked = true;
+    }
+  });
 
 // Twitter/X toggle persistence
 twitterToggle.addEventListener('change', () => {
@@ -137,16 +143,19 @@ function renderHistory() {
 
     clearHistoryBtn.classList.remove('hidden');
     historyList.innerHTML = '';
-    
+
     history.forEach((item: any) => {
       const el = document.createElement('div');
       el.className = 'history-item';
-      
+
       const thumb = item.thumbnail || 'icons/icon-48.png';
-      const date = new Date(item.date).toLocaleString(undefined, { 
-        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' 
+      const date = new Date(item.date).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
       });
-      
+
       el.innerHTML = `
         <img src="${thumb}" class="history-thumb" alt="" />
         <div class="history-meta">
@@ -234,7 +243,9 @@ browser.runtime.onMessage.addListener((message: any) => {
     downloadPathInput.value = customDownloadPath;
     browser.storage.local.set({ customDownloadPath });
   } else if (message.type === 'pick_file_result') {
-    browser.tabs.create({ url: browser.runtime.getURL(`trim.html?file=${encodeURIComponent(message.path)}`) });
+    browser.tabs.create({
+      url: browser.runtime.getURL(`trim.html?file=${encodeURIComponent(message.path)}`),
+    });
   } else if (message.type === 'pick_file_convert_result') {
     // User picked a file for Twitter conversion — start converting
     convertTwitterBtn.setAttribute('disabled', '');
@@ -325,7 +336,7 @@ function renderState(state: DownloadState): void {
     progressPercent.textContent = `${state.percent}%`;
     progressFill.style.width = `${state.percent}%`;
     progressFill.classList.remove('convert-fill');
-    
+
     // Details (Size, Speed, ETA)
     progressDetails.textContent = state.details || '';
   } else if (state.status === 'converting') {
@@ -455,9 +466,9 @@ saveThumbBtn.addEventListener('click', () => {
   browser.runtime.sendMessage({
     type: 'save_thumbnail',
     url: videoThumb.src, // Reusing the loaded thumbnail URL
-    customPath: customDownloadPath || undefined
+    customPath: customDownloadPath || undefined,
   });
-  
+
   // Visual feedback
   const originalText = saveThumbBtn.innerHTML;
   saveThumbBtn.innerHTML = '✅ Saved';
@@ -475,7 +486,7 @@ quickSaveThumbBtn.addEventListener('click', (e) => {
     browser.runtime.sendMessage({
       type: 'save_thumbnail',
       url: videoThumb.src,
-      customPath: customDownloadPath || undefined
+      customPath: customDownloadPath || undefined,
     });
   }
 });

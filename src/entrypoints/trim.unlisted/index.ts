@@ -53,6 +53,12 @@ const outputFileName = document.getElementById('outputFileName') as HTMLSpanElem
 
 const exportBtn = document.getElementById('exportBtn') as HTMLButtonElement;
 const cancelTrimBtn = document.getElementById('cancelTrimBtn') as HTMLButtonElement;
+const normalizeAudioCheckbox = document.getElementById(
+  'normalizeAudioCheckbox',
+) as HTMLInputElement;
+const convertTwitterCheckbox = document.getElementById(
+  'convertTwitterCheckbox',
+) as HTMLInputElement;
 
 const exportOverlay = document.getElementById('exportOverlay') as HTMLDivElement;
 const exportProgressFill = document.getElementById('exportProgressFill') as HTMLDivElement;
@@ -96,9 +102,17 @@ if (!fileParam) {
   const lastPart = parts[parts.length - 1] || '';
   const dotIdx = lastPart.lastIndexOf('.');
   if (dotIdx > 0) {
-    outputFileName.textContent = `${lastPart.substring(0, dotIdx)}_trimmed${lastPart.substring(dotIdx)}`;
+    outputFileName.textContent = `Trim/${lastPart.substring(0, dotIdx)}_trimmed${lastPart.substring(dotIdx)}`;
   } else {
-    outputFileName.textContent = `${lastPart}_trimmed`;
+    outputFileName.textContent = `Trim/${lastPart}_trimmed`;
+  }
+
+  // If it's an audio file, Twitter Mode is not relevant. Hide the option.
+  if (isAudioOnly) {
+    const twitterOption = document.getElementById('twitterOption');
+    if (twitterOption) {
+      twitterOption.classList.add('hidden');
+    }
   }
 
   // Request the background to start serving the file
@@ -205,7 +219,7 @@ function parseTimeInput(input: string): number | null {
   const secsParts = parts[1].split('.');
   const secs = parseInt(secsParts[0], 10);
   const ms = secsParts.length > 1 ? parseInt(secsParts[1], 10) : 0;
-  
+
   if (Number.isNaN(mins) || Number.isNaN(secs) || Number.isNaN(ms)) return null;
   return mins * 60 + secs + ms / 1000;
 }
@@ -238,7 +252,7 @@ function getVisibleRange(): { start: number; end: number } {
     start = 0;
   }
   if (end > 1) {
-    start -= (end - 1);
+    start -= end - 1;
     end = 1;
   }
   start = Math.max(0, start);
@@ -287,7 +301,7 @@ function setZoom(newZoom: number, center?: number): void {
     zoomCenter = center;
   }
   // Clamp center so the visible window stays in bounds
-  const halfWindow = (1 / zoomLevel) / 2;
+  const halfWindow = 1 / zoomLevel / 2;
   zoomCenter = Math.max(halfWindow, Math.min(1 - halfWindow, zoomCenter));
 
   if (zoomLevel <= 1.05) {
@@ -350,7 +364,7 @@ function updateTrimUI(): void {
   trimRegion.style.width = `${Math.min(100, outPercent) - Math.max(0, inPercent)}%`;
 
   const selDuration = outPoint - inPoint;
-  
+
   // Only update input if we aren't actively typing in it
   if (document.activeElement !== inPointInput) {
     inPointInput.value = formatTimeShort(inPoint);
@@ -358,7 +372,7 @@ function updateTrimUI(): void {
   if (document.activeElement !== outPointInput) {
     outPointInput.value = formatTimeShort(outPoint);
   }
-  
+
   trimDuration.textContent = `${selDuration.toFixed(1)}s`;
 }
 
@@ -468,7 +482,7 @@ timelineContainer.addEventListener('mousedown', (e: MouseEvent) => {
 
 document.addEventListener('mousemove', (e: MouseEvent) => {
   let time = positionToTime(e.clientX);
-  
+
   // Snap to nearest 0.5s if magnet is enabled and we are dragging a handle
   if (isMagnetEnabled && (isDraggingHandle === 'in' || isDraggingHandle === 'out')) {
     time = Math.round(time * 2) / 2;
@@ -496,26 +510,34 @@ document.addEventListener('mouseup', () => {
 });
 
 // ── Mouse wheel zoom on timeline ──
-timelineContainer.addEventListener('wheel', (e: WheelEvent) => {
-  e.preventDefault();
+timelineContainer.addEventListener(
+  'wheel',
+  (e: WheelEvent) => {
+    e.preventDefault();
 
-  // Get the time position under the cursor
-  const rect = timelineContainer.getBoundingClientRect();
-  const relX = (e.clientX - rect.left) / rect.width;
-  const { start, end } = getVisibleRange();
-  const cursorNormalized = start + relX * (end - start);
+    // Get the time position under the cursor
+    const rect = timelineContainer.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    const { start, end } = getVisibleRange();
+    const cursorNormalized = start + relX * (end - start);
 
-  // Zoom direction
-  const zoomFactor = e.deltaY < 0 ? 1.3 : 1 / 1.3;
-  const newZoom = zoomLevel * zoomFactor;
+    // Zoom direction
+    const zoomFactor = e.deltaY < 0 ? 1.3 : 1 / 1.3;
+    const newZoom = zoomLevel * zoomFactor;
 
-  setZoom(newZoom, cursorNormalized);
-}, { passive: false });
+    setZoom(newZoom, cursorNormalized);
+  },
+  { passive: false },
+);
 
 // ── Keyboard shortcuts ──
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   // Ignore if typing in an input
-  if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return;
+  if (
+    (e.target as HTMLElement).tagName === 'INPUT'
+    || (e.target as HTMLElement).tagName === 'TEXTAREA'
+  )
+    return;
 
   switch (e.key) {
     case ' ':
@@ -576,6 +598,8 @@ exportBtn.addEventListener('click', () => {
     inputPath: filePath,
     startTime: inPoint,
     endTime: outPoint,
+    normalizeAudio: normalizeAudioCheckbox.checked,
+    convertTwitter: convertTwitterCheckbox.checked,
   });
 });
 

@@ -1,6 +1,13 @@
 // ── Download State ──
 
-export type DownloadStatus = 'idle' | 'loading_info' | 'downloading' | 'converting' | 'normalizing' | 'success' | 'error';
+export type DownloadStatus =
+  | 'idle'
+  | 'loading_info'
+  | 'downloading'
+  | 'converting'
+  | 'normalizing'
+  | 'success'
+  | 'error';
 
 export type FormatType = 'audio' | 'video';
 
@@ -124,14 +131,30 @@ export type NativeMessage =
 export type ExtensionMessage =
   | { type: 'get_state' }
   | { type: 'fetch_info'; url: string }
-  | { type: 'start_download'; url: string; format: FormatType; quality: string; customPath?: string; convertForTwitter?: boolean; downloadSubtitles?: boolean; normalizeAudio?: boolean }
+  | {
+      type: 'start_download';
+      url: string;
+      format: FormatType;
+      quality: string;
+      customPath?: string;
+      convertForTwitter?: boolean;
+      downloadSubtitles?: boolean;
+      normalizeAudio?: boolean;
+    }
   | { type: 'cancel_download' }
   | { type: 'save_thumbnail'; url: string; customPath?: string }
   | { type: 'open_folder'; path: string }
   | { type: 'state_update'; state: DownloadState }
   | { type: 'serve_file'; filePath: string }
   | { type: 'serve_file_ready'; url: string }
-  | { type: 'trim_video'; inputPath: string; startTime: number; endTime: number }
+  | {
+      type: 'trim_video';
+      inputPath: string;
+      startTime: number;
+      endTime: number;
+      normalizeAudio?: boolean;
+      convertTwitter?: boolean;
+    }
   | { type: 'trim_progress'; percent: number }
   | { type: 'trim_complete'; outputPath: string }
   | { type: 'trim_error'; detail: string }

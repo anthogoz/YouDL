@@ -7,7 +7,6 @@ let nativePort: any = null;
 let pendingTwitterConvert = false;
 let pendingNormalizeAudio = false;
 
-
 const downloadState: DownloadState = {
   status: 'idle',
   percent: 0,
@@ -40,7 +39,15 @@ export default defineBackground(() => {
       }
 
       if (message.type === 'start_download') {
-        startDownload(message.url, message.format, message.quality, message.customPath, message.convertForTwitter, message.downloadSubtitles, message.normalizeAudio);
+        startDownload(
+          message.url,
+          message.format,
+          message.quality,
+          message.customPath,
+          message.convertForTwitter,
+          message.downloadSubtitles,
+          message.normalizeAudio,
+        );
         sendResponse({ success: true });
         return true;
       }
@@ -52,10 +59,17 @@ export default defineBackground(() => {
           nativePort.disconnect();
           nativePort = null;
         }
-        if (downloadState.status === 'downloading' || downloadState.status === 'converting' || downloadState.status === 'normalizing') {
-          const wasConverting = downloadState.status === 'converting' || downloadState.status === 'normalizing';
+        if (
+          downloadState.status === 'downloading'
+          || downloadState.status === 'converting'
+          || downloadState.status === 'normalizing'
+        ) {
+          const wasConverting =
+            downloadState.status === 'converting' || downloadState.status === 'normalizing';
           downloadState.status = 'error';
-          downloadState.errorMessage = wasConverting ? 'Processing cancelled' : 'Download cancelled';
+          downloadState.errorMessage = wasConverting
+            ? 'Processing cancelled'
+            : 'Download cancelled';
           broadcastState();
         }
         sendResponse({ success: true });
@@ -63,11 +77,11 @@ export default defineBackground(() => {
       }
 
       if (message.type === 'save_thumbnail') {
-        ensureNativePort().postMessage({ 
-          action: 'save_thumbnail', 
+        ensureNativePort().postMessage({
+          action: 'save_thumbnail',
           url: message.url,
           title: downloadState.title,
-          customPath: message.customPath
+          customPath: message.customPath,
         });
         sendResponse({ success: true });
         return true;
@@ -102,6 +116,8 @@ export default defineBackground(() => {
           inputPath: message.inputPath,
           startTime: message.startTime,
           endTime: message.endTime,
+          normalizeAudio: !!message.normalizeAudio,
+          convertTwitter: !!message.convertTwitter,
         });
         sendResponse({ success: true });
         return true;
@@ -149,9 +165,7 @@ export default defineBackground(() => {
 });
 
 function broadcastState(): void {
-  browser.runtime
-    .sendMessage({ type: 'state_update', state: downloadState })
-    .catch(() => {});
+  browser.runtime.sendMessage({ type: 'state_update', state: downloadState }).catch(() => {});
 }
 
 function broadcastToExtension(message: any): void {
@@ -212,7 +226,11 @@ function handleNativeMessage(response: NativeMessage): void {
         action: 'convert_twitter',
         inputPath: downloadState.filepath,
       });
-    } else if (pendingNormalizeAudio && downloadState.filepath && downloadState.format === 'audio') {
+    } else if (
+      pendingNormalizeAudio
+      && downloadState.filepath
+      && downloadState.format === 'audio'
+    ) {
       pendingNormalizeAudio = false;
       downloadState.status = 'normalizing';
       downloadState.percent = 0;
@@ -323,8 +341,21 @@ function fetchInfo(url: string): void {
   ensureNativePort().postMessage({ action: 'get_info', url });
 }
 
-function startDownload(url: string, format: string, quality: string, customPath?: string, convertForTwitter?: boolean, downloadSubtitles?: boolean, normalizeAudio?: boolean): void {
-  if (downloadState.status === 'downloading' || downloadState.status === 'converting' || downloadState.status === 'normalizing') return;
+function startDownload(
+  url: string,
+  format: string,
+  quality: string,
+  customPath?: string,
+  convertForTwitter?: boolean,
+  downloadSubtitles?: boolean,
+  normalizeAudio?: boolean,
+): void {
+  if (
+    downloadState.status === 'downloading'
+    || downloadState.status === 'converting'
+    || downloadState.status === 'normalizing'
+  )
+    return;
 
   pendingTwitterConvert = format === 'video' && !!convertForTwitter;
   pendingNormalizeAudio = format === 'audio' && !!normalizeAudio;
@@ -357,15 +388,15 @@ function saveDownloadHistory(): void {
       date: new Date().toISOString(),
       filepath: downloadState.filepath,
       format: downloadState.format,
-      thumbnail: downloadState.thumbnail
+      thumbnail: downloadState.thumbnail,
     };
-    
+
     // Add to beginning and keep max 20 items
     history.unshift(newItem);
     if (history.length > 20) {
       history.length = 20;
     }
-    
+
     browser.storage.local.set({ downloadHistory: history });
   });
 }

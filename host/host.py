@@ -184,15 +184,19 @@ file_server_thread = None
 
 def start_file_server(filepath, route="video"):
     """
-    Start a local HTTP server (if not running) and serve the file at /<route>.
-    Returns the port.
+    Start a local HTTP server (if not running) and serve the file at /<route>/<hash>.
+    Returns (port, route_path).
     """
     global file_server, file_server_thread
+    import hashlib
 
-    CORSRequestHandler.served_files[route] = filepath
+    # Create a unique route path based on the file path hash to prevent concurrency issues
+    file_hash = hashlib.md5(filepath.encode("utf-8", errors="replace")).hexdigest()[:12]
+    route_path = f"{route}/{file_hash}"
+    CORSRequestHandler.served_files[route_path] = filepath
 
     if file_server:
-        return file_server.server_address[1]
+        return file_server.server_address[1], route_path
 
     # Find a free port
     file_server = HTTPServer(("127.0.0.1", 0), CORSRequestHandler)
@@ -201,7 +205,7 @@ def start_file_server(filepath, route="video"):
     file_server_thread = threading.Thread(target=file_server.serve_forever, daemon=True)
     file_server_thread.start()
 
-    return port
+    return port, route_path
 
 
 def stop_file_server():
@@ -221,13 +225,20 @@ def trim_video(input_path, start_time, end_time, progress_callback):
     Returns the output file path on success.
     """
     input_path = os.path.normpath(os.path.abspath(input_path))
-    base, ext = os.path.splitext(input_path)
-    output_path = f"{base}_trimmed{ext}"
+    input_dir = os.path.dirname(input_path)
+    filename = os.path.basename(input_path)
+    base, ext = os.path.splitext(filename)
+    
+    # Create Trim directory in the same folder as input file
+    trim_dir = os.path.join(input_dir, "Trim")
+    os.makedirs(trim_dir, exist_ok=True)
+    
+    output_path = os.path.join(trim_dir, f"{base}_trimmed{ext}")
 
     # If output already exists, add a number
     counter = 1
     while os.path.exists(output_path):
-        output_path = f"{base}_trimmed_{counter}{ext}"
+        output_path = os.path.join(trim_dir, f"{base}_trimmed_{counter}{ext}")
         counter += 1
 
     duration = end_time - start_time
@@ -236,14 +247,15 @@ def trim_video(input_path, start_time, end_time, progress_callback):
         "ffmpeg",
         "-y",
         "-ss", f"{start_time:.3f}",
-        "-to", f"{end_time:.3f}",
         "-i", input_path,
+        "-t", f"{duration:.3f}",
     ]
 
     ext_lower = ext.lower()
     if ext_lower in [".mp4", ".mkv", ".mov"]:
-        # Re-encode both video and audio for frame accuracy and perfect sync
-        cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
+        # Re-encode both video and audio for frame accuracy and perfect sync.
+        # Force yuv420p pixel format for maximum compatibility with video editors like DaVinci Resolve.
+        cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
     elif ext_lower in [".webm"]:
         cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "192k"])
     else:
@@ -265,6 +277,7 @@ def trim_video(input_path, start_time, end_time, progress_callback):
         stderr=subprocess.DEVNULL,  # Don't pipe stderr — prevents deadlock
         text=True,
         encoding="utf-8",
+        errors="replace",
         env=env,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -389,6 +402,7 @@ def convert_for_twitter(input_path, progress_callback):
         stderr=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
+        errors="replace",
         env=env,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -465,6 +479,7 @@ def generate_waveform(input_path):
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
+        errors="replace",
         env=env,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -508,6 +523,7 @@ def normalize_audio(input_path, progress_callback):
         stderr=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
+        errors="replace",
         env=env,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -608,11 +624,15 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
         output_template = str(target_dir / "%(title)s.%(ext)s")
         
         # Quality selection for video
-        video_format = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-        if quality == "1080":
-            video_format = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best"
+        if quality == "best":
+            # For the absolute best quality (e.g. 4K, 1440p), allow VP9/AV1 since YouTube does not provide them in H.264.
+            video_format = "bestvideo+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        elif quality == "1080":
+            # For 1080p, prefer standard MP4 + H.264 video + AAC audio for direct video editor compatibility.
+            video_format = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
         elif quality == "720":
-            video_format = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
+            # For 720p, prefer H.264 video.
+            video_format = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]"
 
         cmd = [
             "yt-dlp",
@@ -650,6 +670,7 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
         stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
+        errors="replace",
         env=env,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -788,7 +809,10 @@ def main():
                     continue
                 
                 # yt-dlp can return multiple JSON objects (one per line) for some pages
-                first_line = result.stdout.splitlines()[0]
+                lines = result.stdout.splitlines()
+                if not lines:
+                    raise Exception("Empty metadata output from yt-dlp")
+                first_line = lines[0]
                 info = json.loads(first_line)
                 
                 # Check for playlist info
@@ -859,6 +883,7 @@ def main():
                 send_message({"status": "error", "detail": "Path does not exist"})
                 continue
             
+            # Security check: ensure path is valid and exists on the system before running explorer
             try:
                 if os.path.isdir(normalized):
                     subprocess.run(['explorer', normalized])
@@ -878,10 +903,10 @@ def main():
                 continue
 
             try:
-                port = start_file_server(filepath)
+                port, route_path = start_file_server(filepath, route="video")
                 send_message({
                     "status": "serve_ready",
-                    "url": f"http://127.0.0.1:{port}/video",
+                    "url": f"http://127.0.0.1:{port}/{route_path}",
                     "port": port
                 })
             except Exception as e:
@@ -895,6 +920,8 @@ def main():
             input_path = message.get("inputPath", "")
             start_time = message.get("startTime", 0)
             end_time = message.get("endTime", 0)
+            normalize_audio_flag = message.get("normalizeAudio", False)
+            convert_twitter_flag = message.get("convertTwitter", False)
 
             if not input_path:
                 send_message({"status": "trim_error", "detail": "No input file provided"})
@@ -907,7 +934,58 @@ def main():
                 continue
 
             try:
-                output_path = trim_video(input_path, start_time, end_time, send_message)
+                # Determine phases for progressive progress bar
+                phases = ["trim"]
+                if normalize_audio_flag:
+                    phases.append("normalize")
+                if convert_twitter_flag:
+                    phases.append("twitter")
+                
+                num_phases = len(phases)
+                phase_weight = 100.0 / num_phases
+                
+                current_phase_idx = 0
+                
+                def get_phase_callback(idx):
+                    offset = idx * phase_weight
+                    def cb(progress_msg):
+                        pct = progress_msg.get("percent", 0)
+                        scaled = offset + (pct * (phase_weight / 100.0))
+                        send_message({
+                            "status": "trim_progress",
+                            "percent": round(scaled, 1)
+                        })
+                    return cb
+                
+                # Phase 1: Trim
+                trim_cb = get_phase_callback(current_phase_idx)
+                output_path = trim_video(input_path, start_time, end_time, trim_cb)
+                current_phase_idx += 1
+                
+                # Phase 2: Normalize Audio
+                if normalize_audio_flag:
+                    norm_cb = get_phase_callback(current_phase_idx)
+                    normalized_path = normalize_audio(output_path, norm_cb)
+                    try:
+                        if normalized_path != output_path and os.path.exists(output_path):
+                            os.remove(output_path)
+                    except Exception:
+                        pass
+                    output_path = normalized_path
+                    current_phase_idx += 1
+                
+                # Phase 3: Convert for Twitter
+                if convert_twitter_flag:
+                    tw_cb = get_phase_callback(current_phase_idx)
+                    converted_path = convert_for_twitter(output_path, tw_cb)
+                    try:
+                        if converted_path != output_path and os.path.exists(output_path):
+                            os.remove(output_path)
+                    except Exception:
+                        pass
+                    output_path = converted_path
+                    current_phase_idx += 1
+
                 send_message({
                     "status": "trim_ok",
                     "file": output_path
@@ -933,11 +1011,11 @@ def main():
                 # Generate waveform and return URL for local server
                 png_path = generate_waveform(input_path)
                 # Ensure server is running (we reuse the existing server logic)
-                port = start_file_server(png_path, route="waveform")
+                port, route_path = start_file_server(png_path, route="waveform")
                 send_message({
                     "status": "waveform_ready",
                     "imagePath": png_path,
-                    "url": f"http://127.0.0.1:{port}/waveform"
+                    "url": f"http://127.0.0.1:{port}/{route_path}"
                 })
             except Exception as e:
                 send_message({"status": "waveform_error", "detail": str(e)})
