@@ -62,8 +62,8 @@ let selectedAudioQuality = 'best';
 let selectedVideoQuality = 'best';
 let customDownloadPath = '';
 let alwaysConvertTwitter = false;
-let alwaysDownloadSubtitles = false;
-let alwaysNormalizeAudio = false;
+let alwaysDownloadSubtitles = true;
+let alwaysNormalizeAudio = true;
 
 // ── Initialization ──
 browser.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
@@ -103,12 +103,16 @@ browser.storage.local
       alwaysConvertTwitter = true;
       twitterToggle.checked = true;
     }
-    if (res.alwaysDownloadSubtitles) {
-      alwaysDownloadSubtitles = true;
+    if (res.alwaysDownloadSubtitles !== undefined) {
+      alwaysDownloadSubtitles = res.alwaysDownloadSubtitles;
+      subtitlesToggle.checked = res.alwaysDownloadSubtitles;
+    } else {
       subtitlesToggle.checked = true;
     }
-    if (res.alwaysNormalizeAudio) {
-      alwaysNormalizeAudio = true;
+    if (res.alwaysNormalizeAudio !== undefined) {
+      alwaysNormalizeAudio = res.alwaysNormalizeAudio;
+      normalizeToggle.checked = res.alwaysNormalizeAudio;
+    } else {
       normalizeToggle.checked = true;
     }
   });
