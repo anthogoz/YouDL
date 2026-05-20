@@ -44,7 +44,6 @@ const setInBtn = document.getElementById('setInBtn') as HTMLButtonElement;
 const setOutBtn = document.getElementById('setOutBtn') as HTMLButtonElement;
 const goToInBtn = document.getElementById('goToInBtn') as HTMLButtonElement;
 const goToOutBtn = document.getElementById('goToOutBtn') as HTMLButtonElement;
-const magnetToggleBtn = document.getElementById('magnetToggleBtn') as HTMLButtonElement;
 
 const inPointInput = document.getElementById('inPointInput') as HTMLInputElement;
 const outPointInput = document.getElementById('outPointInput') as HTMLInputElement;
@@ -76,7 +75,6 @@ let outPoint = 0;
 let duration = 0;
 let isDraggingHandle: 'in' | 'out' | null = null;
 let isDraggingTimeline = false;
-let isMagnetEnabled = true;
 
 // Zoom state
 let zoomLevel = 1; // 1 = no zoom, higher = more zoomed
@@ -431,15 +429,7 @@ setOutBtn.addEventListener('click', setOut);
 goToInBtn.addEventListener('click', () => seekToTime(inPoint));
 goToOutBtn.addEventListener('click', () => seekToTime(outPoint));
 
-// Magnet Toggle
-magnetToggleBtn.addEventListener('click', () => {
-  isMagnetEnabled = !isMagnetEnabled;
-  if (isMagnetEnabled) {
-    magnetToggleBtn.classList.add('active');
-  } else {
-    magnetToggleBtn.classList.remove('active');
-  }
-});
+
 
 // Manual Timecode Inputs
 inPointInput.addEventListener('change', () => {
@@ -481,12 +471,7 @@ timelineContainer.addEventListener('mousedown', (e: MouseEvent) => {
 });
 
 document.addEventListener('mousemove', (e: MouseEvent) => {
-  let time = positionToTime(e.clientX);
-
-  // Snap to nearest 0.5s if magnet is enabled and we are dragging a handle
-  if (isMagnetEnabled && (isDraggingHandle === 'in' || isDraggingHandle === 'out')) {
-    time = Math.round(time * 2) / 2;
-  }
+  const time = positionToTime(e.clientX);
 
   if (isDraggingHandle === 'in') {
     inPoint = Math.max(0, Math.min(time, outPoint - FRAME_DURATION));
