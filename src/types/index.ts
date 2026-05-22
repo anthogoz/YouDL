@@ -124,7 +124,11 @@ export type NativeMessage =
   | { status: 'convert_error'; detail: string }
   | { status: 'normalize_progress'; percent: number }
   | { status: 'normalize_ok'; file: string }
-  | { status: 'normalize_error'; detail: string };
+  | { status: 'normalize_error'; detail: string }
+  | { status: 'dependencies_status'; python: string; ytdlp: string; ffmpeg: string }
+  | { status: 'dependencies_error'; detail: string }
+  | { status: 'update_ok'; detail: string }
+  | { status: 'update_error'; detail: string };
 
 // ── Extension Messages (popup ↔ background) ──
 
@@ -175,4 +179,12 @@ export type ExtensionMessage =
   | { type: 'normalize_audio'; inputPath: string }
   | { type: 'normalize_progress'; percent: number }
   | { type: 'normalize_complete'; outputPath: string }
-  | { type: 'normalize_error'; detail: string };
+  | { type: 'normalize_error'; detail: string }
+  | { type: 'check_dependencies' }
+  | { type: 'dependencies_status'; python: string; ytdlp: string; ffmpeg: string }
+  | { type: 'dependencies_error'; detail: string }
+  | { type: 'update_ytdlp' }
+  | { type: 'update_ok'; detail: string }
+  | { type: 'update_error'; detail: string }
+  | { type: 'native_host_error'; detail: string };
+

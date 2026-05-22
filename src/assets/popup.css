@@ -818,3 +818,92 @@ input:checked + .slider::before {
     transform: scale(1);
   }
 }
+
+/* ── Dependencies diagnostics ── */
+.dependencies-diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.dependency-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+}
+
+.dep-name {
+  font-weight: 500;
+  color: #fff;
+}
+
+.dep-status {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.dep-status.val-checking {
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--warning);
+}
+
+.dep-status.val-ok {
+  background: rgba(34, 197, 94, 0.1);
+  color: var(--success);
+}
+
+.dep-status.val-error {
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--error);
+}
+
+.ytdlp-update-progress-container:not(.hidden) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--warning);
+  margin-top: 6px;
+  background: rgba(245, 158, 11, 0.05);
+  border: 1px solid rgba(245, 158, 11, 0.2);
+  padding: 8px;
+  border-radius: 6px;
+}
+
+.pulse-loader-small {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(245, 158, 11, 0.2);
+  border-top-color: var(--warning);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  flex-shrink: 0;
+}
+
+.ytdlp-update-result-container {
+  font-size: 0.75rem;
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+
+.ytdlp-update-result-container.success {
+  background: rgba(34, 197, 94, 0.05);
+  border: 1px solid rgba(34, 197, 94, 0.2);
+  color: var(--success);
+}
+
+.ytdlp-update-result-container.error {
+  background: rgba(239, 68, 68, 0.05);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  color: var(--error);
+}
+

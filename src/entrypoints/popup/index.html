@@ -199,6 +199,38 @@
       </div>
 
       <div class="setting-item">
+        <label>System Dependencies</label>
+        <div class="dependencies-diagnostics">
+          <div class="dependency-item" id="depPython">
+            <span class="dep-name">Python</span>
+            <span class="dep-status val-checking">Checking...</span>
+          </div>
+          <div class="dependency-item" id="depYtdlp">
+            <span class="dep-name">yt-dlp</span>
+            <span class="dep-status val-checking">Checking...</span>
+          </div>
+          <div class="dependency-item" id="depFfmpeg">
+            <span class="dep-name">FFmpeg</span>
+            <span class="dep-status val-checking">Checking...</span>
+          </div>
+        </div>
+        <div class="settings-actions" style="margin-top: 4px;">
+          <button type="button" id="updateYtdlpBtn" class="btn-outline btn-small" disabled>
+            <span class="icon">🔄</span> Update yt-dlp
+          </button>
+        </div>
+        <small class="setting-hint">Python, yt-dlp, and FFmpeg are required. Make sure they are installed and on your system PATH.</small>
+        
+        <!-- Ytdlp Update progress -->
+        <div id="ytdlpUpdateProgress" class="ytdlp-update-progress-container hidden">
+          <div class="pulse-loader-small"></div>
+          <span id="ytdlpUpdateProgressText">Updating yt-dlp...</span>
+        </div>
+        <!-- Ytdlp Update result -->
+        <div id="ytdlpUpdateResult" class="ytdlp-update-result-container hidden"></div>
+      </div>
+
+      <div class="setting-item">
         <label>Download History</label>
         <div class="history-container">
           <div id="historyList" class="history-list">

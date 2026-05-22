@@ -56,6 +56,15 @@ const convertErrorText = document.getElementById('convertErrorText') as HTMLSpan
 const historyList = document.getElementById('historyList') as HTMLDivElement;
 const clearHistoryBtn = document.getElementById('clearHistoryBtn') as HTMLButtonElement;
 
+// Dependency Elements
+const depPythonStatus = document.querySelector('#depPython .dep-status') as HTMLSpanElement;
+const depYtdlpStatus = document.querySelector('#depYtdlp .dep-status') as HTMLSpanElement;
+const depFfmpegStatus = document.querySelector('#depFfmpeg .dep-status') as HTMLSpanElement;
+const updateYtdlpBtn = document.getElementById('updateYtdlpBtn') as HTMLButtonElement;
+const ytdlpUpdateProgress = document.getElementById('ytdlpUpdateProgress') as HTMLDivElement;
+const ytdlpUpdateResult = document.getElementById('ytdlpUpdateResult') as HTMLDivElement;
+
+
 // ── State ──
 let currentUrl = '';
 let selectedAudioQuality = 'best';
@@ -201,6 +210,7 @@ settingsToggle.addEventListener('click', () => {
     settingsSection.classList.remove('hidden');
     settingsToggle.style.opacity = '1';
     renderHistory(); // Refresh history when opening settings
+    triggerCheckDependencies(); // Run dependency check
     settingsSection.scrollIntoView({ behavior: 'smooth' });
   }
 });
@@ -281,6 +291,31 @@ browser.runtime.onMessage.addListener((message: any) => {
     setStatus('active', 'Cover saved successfully!');
   } else if (message.type === 'save_thumb_error') {
     setStatus('error', message.detail || 'Failed to save cover');
+  } else if (message.type === 'dependencies_status') {
+    updateDependencyUI('python', message.python);
+    updateDependencyUI('ytdlp', message.ytdlp);
+    updateDependencyUI('ffmpeg', message.ffmpeg);
+  } else if (message.type === 'dependencies_error') {
+    updateDependencyUI('python', 'Error', true);
+    updateDependencyUI('ytdlp', 'Error', true);
+    updateDependencyUI('ffmpeg', 'Error', true);
+  } else if (message.type === 'native_host_error') {
+    updateDependencyUI('python', 'Disconnected', true);
+    updateDependencyUI('ytdlp', 'Disconnected', true);
+    updateDependencyUI('ffmpeg', 'Disconnected', true);
+  } else if (message.type === 'update_ok') {
+    ytdlpUpdateProgress.classList.add('hidden');
+    ytdlpUpdateResult.classList.remove('hidden');
+    ytdlpUpdateResult.className = 'ytdlp-update-result-container success';
+    ytdlpUpdateResult.textContent = message.detail || 'yt-dlp updated successfully!';
+    updateYtdlpBtn.removeAttribute('disabled');
+    triggerCheckDependencies();
+  } else if (message.type === 'update_error') {
+    ytdlpUpdateProgress.classList.add('hidden');
+    ytdlpUpdateResult.classList.remove('hidden');
+    ytdlpUpdateResult.className = 'ytdlp-update-result-container error';
+    ytdlpUpdateResult.textContent = message.detail || 'Update failed';
+    updateYtdlpBtn.removeAttribute('disabled');
   }
 });
 
@@ -493,4 +528,47 @@ quickSaveThumbBtn.addEventListener('click', (e) => {
       customPath: customDownloadPath || undefined,
     });
   }
+});
+
+// ── Dependency Diagnostics Handlers ──
+function triggerCheckDependencies() {
+  setDependencyStatus(depPythonStatus, 'Checking...', 'val-checking');
+  setDependencyStatus(depYtdlpStatus, 'Checking...', 'val-checking');
+  setDependencyStatus(depFfmpegStatus, 'Checking...', 'val-checking');
+  updateYtdlpBtn.setAttribute('disabled', '');
+  ytdlpUpdateResult.classList.add('hidden');
+  browser.runtime.sendMessage({ type: 'check_dependencies' });
+}
+
+function setDependencyStatus(el: HTMLSpanElement, text: string, className: string) {
+  if (el) {
+    el.textContent = text;
+    el.className = `dep-status ${className}`;
+  }
+}
+
+function updateDependencyUI(dep: 'python' | 'ytdlp' | 'ffmpeg', status: string, isError = false) {
+  let el: HTMLSpanElement;
+  if (dep === 'python') el = depPythonStatus;
+  else if (dep === 'ytdlp') el = depYtdlpStatus;
+  else el = depFfmpegStatus;
+
+  const lowercaseStatus = status.toLowerCase();
+  const isFailed = isError || lowercaseStatus.includes('not installed') || lowercaseStatus.includes('error') || lowercaseStatus.includes('failed') || lowercaseStatus.includes('disconnected');
+  
+  if (isFailed) {
+    setDependencyStatus(el, status, 'val-error');
+  } else {
+    setDependencyStatus(el, status, 'val-ok');
+    if (dep === 'python') {
+      updateYtdlpBtn.removeAttribute('disabled');
+    }
+  }
+}
+
+updateYtdlpBtn.addEventListener('click', () => {
+  updateYtdlpBtn.setAttribute('disabled', '');
+  ytdlpUpdateProgress.classList.remove('hidden');
+  ytdlpUpdateResult.classList.add('hidden');
+  browser.runtime.sendMessage({ type: 'update_ytdlp' });
 });

@@ -27,17 +27,27 @@ def clean_url(url):
     Pure playlist URLs (no video ID) are left untouched.
     """
     parsed = urlparse(url)
-    if parsed.hostname not in ("www.youtube.com", "youtube.com", "m.youtube.com"):
+    hostname = parsed.hostname
+    if not hostname:
         return url
 
-    params = parse_qs(parsed.query, keep_blank_values=True)
+    hostname = hostname.lower()
+    if hostname in ("www.youtube.com", "youtube.com", "m.youtube.com"):
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        # If there's a video ID AND a list param, it's a single video in a playlist context
+        if "v" in params and "list" in params:
+            # Keep only the video ID, drop playlist-related params
+            clean_params = {"v": params["v"]}
+            clean_query = urlencode(clean_params, doseq=True)
+            return urlunparse(parsed._replace(query=clean_query))
 
-    # If there's a video ID AND a list param, it's a single video in a playlist context
-    if "v" in params and "list" in params:
-        # Keep only the video ID, drop playlist-related params
-        clean_params = {"v": params["v"]}
-        clean_query = urlencode(clean_params, doseq=True)
-        return urlunparse(parsed._replace(query=clean_query))
+    elif hostname == "youtu.be":
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        if "list" in params:
+            # Keep all params except playlist-related ones
+            clean_params = {k: v for k, v in params.items() if k not in ("list", "index")}
+            clean_query = urlencode(clean_params, doseq=True)
+            return urlunparse(parsed._replace(query=clean_query))
 
     return url
 
@@ -105,7 +115,8 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        path_key = self.path.lstrip("/")
+        parsed_path = urlparse(self.path)
+        path_key = parsed_path.path.lstrip("/")
         served_file = self.served_files.get(path_key)
 
         if not served_file or not os.path.exists(served_file):
@@ -114,14 +125,26 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
 
         file_size = os.path.getsize(served_file)
         content_type = "application/octet-stream"
-        if served_file.lower().endswith(".mp4"):
+        served_file_lower = served_file.lower()
+
+        if served_file_lower.endswith(".mp4"):
             content_type = "video/mp4"
-        elif served_file.lower().endswith(".webm"):
+        elif served_file_lower.endswith(".webm"):
             content_type = "video/webm"
-        elif served_file.lower().endswith(".mkv"):
+        elif served_file_lower.endswith(".mkv"):
             content_type = "video/x-matroska"
-        elif served_file.lower().endswith(".png"):
+        elif served_file_lower.endswith(".png"):
             content_type = "image/png"
+        elif served_file_lower.endswith(".mp3"):
+            content_type = "audio/mpeg"
+        elif served_file_lower.endswith((".m4a", ".aac")):
+            content_type = "audio/mp4"
+        elif served_file_lower.endswith(".wav"):
+            content_type = "audio/wav"
+        elif served_file_lower.endswith(".flac"):
+            content_type = "audio/flac"
+        elif served_file_lower.endswith(".ogg"):
+            content_type = "audio/ogg"
 
         # Handle Range requests for video seeking
         range_header = self.headers.get("Range")
@@ -132,6 +155,15 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
                 start = int(parts[0])
                 end = int(parts[1]) if parts[1] else file_size - 1
                 end = min(end, file_size - 1)
+
+                # Check for invalid range
+                if start >= file_size or start < 0 or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self._send_cors_headers()
+                    self.end_headers()
+                    return
+
                 length = end - start + 1
 
                 self.send_response(206)
@@ -219,9 +251,9 @@ def stop_file_server():
 
 # ── FFmpeg Trim ──
 
-def trim_video(input_path, start_time, end_time, progress_callback):
+def trim_video(input_path, start_time, end_time, progress_callback, normalize_audio=False, convert_twitter=False):
     """
-    Trim a video using ffmpeg with copy codec (lossless, fast).
+    Trim a media file using ffmpeg in a single pass, with optional audio normalization and Twitter optimization.
     Returns the output file path on success.
     """
     input_path = os.path.normpath(os.path.abspath(input_path))
@@ -233,12 +265,22 @@ def trim_video(input_path, start_time, end_time, progress_callback):
     trim_dir = os.path.join(input_dir, "Trim")
     os.makedirs(trim_dir, exist_ok=True)
     
-    output_path = os.path.join(trim_dir, f"{base}_trimmed{ext}")
+    ext_lower = ext.lower()
+    is_audio = ext_lower in [".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"]
+
+    suffix = "_trimmed"
+    if normalize_audio:
+        suffix += "_normalized"
+    if convert_twitter and not is_audio:
+        suffix += "_twitter"
+
+    out_ext = ".mp4" if (convert_twitter and not is_audio) else ext
+    output_path = os.path.join(trim_dir, f"{base}{suffix}{out_ext}")
 
     # If output already exists, add a number
     counter = 1
     while os.path.exists(output_path):
-        output_path = os.path.join(trim_dir, f"{base}_trimmed_{counter}{ext}")
+        output_path = os.path.join(trim_dir, f"{base}{suffix}_{counter}{out_ext}")
         counter += 1
 
     duration = end_time - start_time
@@ -246,21 +288,57 @@ def trim_video(input_path, start_time, end_time, progress_callback):
     cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel", "error",
         "-ss", f"{start_time:.3f}",
         "-i", input_path,
         "-t", f"{duration:.3f}",
     ]
 
-    ext_lower = ext.lower()
-    if ext_lower in [".mp4", ".mkv", ".mov"]:
-        # Re-encode both video and audio for frame accuracy and perfect sync.
-        # Force yuv420p pixel format for maximum compatibility with video editors like DaVinci Resolve.
-        cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
-    elif ext_lower in [".webm"]:
-        cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "192k"])
+    if is_audio:
+        if normalize_audio:
+            if ext_lower == ".mp3":
+                cmd.extend(["-c:a", "libmp3lame", "-q:a", "2"])
+            elif ext_lower in [".m4a", ".aac"]:
+                cmd.extend(["-c:a", "aac", "-b:a", "320k"])
+            elif ext_lower == ".wav":
+                cmd.extend(["-c:a", "pcm_s16le"])
+            elif ext_lower == ".flac":
+                cmd.extend(["-c:a", "flac"])
+            cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+        else:
+            cmd.extend(["-c", "copy"])
     else:
-        # For audio formats like mp3, m4a, wav, or unknown, copy streams.
-        cmd.extend(["-c", "copy"])
+        if convert_twitter:
+            cmd.extend([
+                "-c:v", "libx264",
+                "-profile:v", "high",
+                "-level:v", "4.2",
+                "-pix_fmt", "yuv420p",
+                "-preset", "veryfast",
+                "-crf", "22",
+                "-vf", "scale='min(1920,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-ac", "2",
+                "-ar", "44100",
+                "-movflags", "+faststart",
+            ])
+            if normalize_audio:
+                cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+        else:
+            if ext_lower in [".mp4", ".mkv", ".mov"]:
+                cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
+                if normalize_audio:
+                    cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+            elif ext_lower == ".webm":
+                cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "192k"])
+                if normalize_audio:
+                    cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+            else:
+                if normalize_audio:
+                    cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                else:
+                    cmd.extend(["-c", "copy"])
 
     cmd.extend([
         "-avoid_negative_ts", "make_zero",
@@ -271,16 +349,19 @@ def trim_video(input_path, start_time, end_time, progress_callback):
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,  # Don't pipe stderr — prevents deadlock
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        raise Exception("FFmpeg was not found in system PATH. Please ensure FFmpeg is installed and added to PATH.")
 
     # Parse ffmpeg progress output
     for line in iter(process.stdout.readline, ''):
@@ -288,7 +369,6 @@ def trim_video(input_path, start_time, end_time, progress_callback):
         if not line:
             continue
 
-        # ffmpeg -progress outputs out_time_us (microseconds) or out_time_ms (also microseconds, confusingly)
         out_time_s = None
         if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
             try:
@@ -297,7 +377,6 @@ def trim_video(input_path, start_time, end_time, progress_callback):
             except (ValueError, IndexError):
                 pass
         elif line.startswith("out_time="):
-            # Format: HH:MM:SS.microseconds
             try:
                 time_str = line.split("=")[1].strip()
                 parts = time_str.split(":")
@@ -319,10 +398,14 @@ def trim_video(input_path, start_time, end_time, progress_callback):
                 raise
 
     process.stdout.close()
+    stderr_output = process.stderr.read()
+    process.stderr.close()
+    
     return_code = process.wait()
 
     if return_code != 0:
-        raise Exception(f"FFmpeg trim failed (code {return_code})")
+        err_msg = stderr_output.strip() if stderr_output else f"FFmpeg failed with code {return_code}"
+        raise Exception(err_msg)
 
     return output_path
 
@@ -345,6 +428,8 @@ def get_media_duration(input_path):
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         return float(result.stdout.strip())
+    except FileNotFoundError:
+        raise Exception("FFprobe was not found in system PATH. Please install FFmpeg (which contains FFprobe).")
     except (ValueError, Exception):
         return 0
 
@@ -372,6 +457,7 @@ def convert_for_twitter(input_path, progress_callback):
     cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel", "error",
         "-i", input_path,
         # Video: H.264 High profile with yuv420p (mandatory for Twitter)
         "-c:v", "libx264",
@@ -396,16 +482,19 @@ def convert_for_twitter(input_path, progress_callback):
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        raise Exception("FFmpeg was not found in system PATH. Please ensure FFmpeg is installed and added to PATH.")
 
     for line in iter(process.stdout.readline, ''):
         line = line.strip()
@@ -441,10 +530,14 @@ def convert_for_twitter(input_path, progress_callback):
                 raise
 
     process.stdout.close()
+    stderr_output = process.stderr.read()
+    process.stderr.close()
+
     return_code = process.wait()
 
     if return_code != 0:
-        raise Exception(f"FFmpeg conversion failed (code {return_code})")
+        err_msg = stderr_output.strip() if stderr_output else f"FFmpeg failed with code {return_code}"
+        raise Exception(err_msg)
 
     return output_path
 
@@ -496,10 +589,13 @@ def generate_waveform(input_path):
 def normalize_audio(input_path, progress_callback):
     """
     Normalize audio volume using FFmpeg's loudnorm filter (EBU R128).
-    Takes a single pass approach for simplicity and speed.
+    Copies video stream directly for video files to prevent slow and lossy video re-encoding.
     """
     input_path = str(Path(input_path).resolve())
     base_name, ext = os.path.splitext(input_path)
+    ext_lower = ext.lower()
+    is_audio = ext_lower in [".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"]
+
     output_path = f"{base_name}_normalized{ext}"
 
     # Get duration for progress tracking
@@ -508,25 +604,46 @@ def normalize_audio(input_path, progress_callback):
     cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel", "error",
         "-i", input_path,
+    ]
+
+    if not is_audio:
+        # Video file: copy video, re-encode audio to AAC
+        cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", "320k"])
+    else:
+        # Audio file: re-encode audio using appropriate encoder
+        if ext_lower == ".mp3":
+            cmd.extend(["-c:a", "libmp3lame", "-q:a", "2"])
+        elif ext_lower in [".m4a", ".aac"]:
+            cmd.extend(["-c:a", "aac", "-b:a", "320k"])
+        elif ext_lower == ".wav":
+            cmd.extend(["-c:a", "pcm_s16le"])
+        elif ext_lower == ".flac":
+            cmd.extend(["-c:a", "flac"])
+
+    cmd.extend([
         "-af", "loudnorm=I=-16:LRA=11:TP=-1.5",
         "-progress", "pipe:1",
         output_path,
-    ]
+    ])
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        raise Exception("FFmpeg was not found in system PATH. Please ensure FFmpeg is installed and added to PATH.")
 
     for line in iter(process.stdout.readline, ''):
         line = line.strip()
@@ -562,10 +679,14 @@ def normalize_audio(input_path, progress_callback):
                 raise
 
     process.stdout.close()
+    stderr_output = process.stderr.read()
+    process.stderr.close()
+
     return_code = process.wait()
 
     if return_code != 0:
-        raise Exception(f"FFmpeg normalization failed (code {return_code})")
+        err_msg = stderr_output.strip() if stderr_output else f"FFmpeg failed with code {return_code}"
+        raise Exception(err_msg)
 
     return output_path
 
@@ -826,6 +947,14 @@ def main():
                     "uploader": info.get("uploader", ""),
                     "playlistCount": playlist_count,
                 })
+            except FileNotFoundError:
+                send_message({
+                    "status": "info_result",
+                    "title": "yt-dlp not found",
+                    "thumbnail": "",
+                    "duration": "",
+                    "uploader": "Please run install_host.bat first!",
+                })
             except Exception:
                 # Fallback to generic info so buttons stay active
                 send_message({
@@ -934,57 +1063,17 @@ def main():
                 continue
 
             try:
-                # Determine phases for progressive progress bar
-                phases = ["trim"]
-                if normalize_audio_flag:
-                    phases.append("normalize")
-                if convert_twitter_flag:
-                    phases.append("twitter")
+                def trim_cb(progress_msg):
+                    send_message({
+                        "status": "trim_progress",
+                        "percent": progress_msg.get("percent", 0)
+                    })
                 
-                num_phases = len(phases)
-                phase_weight = 100.0 / num_phases
-                
-                current_phase_idx = 0
-                
-                def get_phase_callback(idx):
-                    offset = idx * phase_weight
-                    def cb(progress_msg):
-                        pct = progress_msg.get("percent", 0)
-                        scaled = offset + (pct * (phase_weight / 100.0))
-                        send_message({
-                            "status": "trim_progress",
-                            "percent": round(scaled, 1)
-                        })
-                    return cb
-                
-                # Phase 1: Trim
-                trim_cb = get_phase_callback(current_phase_idx)
-                output_path = trim_video(input_path, start_time, end_time, trim_cb)
-                current_phase_idx += 1
-                
-                # Phase 2: Normalize Audio
-                if normalize_audio_flag:
-                    norm_cb = get_phase_callback(current_phase_idx)
-                    normalized_path = normalize_audio(output_path, norm_cb)
-                    try:
-                        if normalized_path != output_path and os.path.exists(output_path):
-                            os.remove(output_path)
-                    except Exception:
-                        pass
-                    output_path = normalized_path
-                    current_phase_idx += 1
-                
-                # Phase 3: Convert for Twitter
-                if convert_twitter_flag:
-                    tw_cb = get_phase_callback(current_phase_idx)
-                    converted_path = convert_for_twitter(output_path, tw_cb)
-                    try:
-                        if converted_path != output_path and os.path.exists(output_path):
-                            os.remove(output_path)
-                    except Exception:
-                        pass
-                    output_path = converted_path
-                    current_phase_idx += 1
+                output_path = trim_video(
+                    input_path, start_time, end_time, trim_cb,
+                    normalize_audio=normalize_audio_flag,
+                    convert_twitter=convert_twitter_flag
+                )
 
                 send_message({
                     "status": "trim_ok",
@@ -1158,6 +1247,52 @@ def main():
                 except ConnectionError:
                     break
 
+
+        elif action == "check_dependencies":
+            try:
+                py_version = sys.version.split()[0]
+                
+                try:
+                    result = subprocess.run(["yt-dlp", "--version"], capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                    ytdlp_status = result.stdout.strip() if result.returncode == 0 else "Error running yt-dlp"
+                except FileNotFoundError:
+                    ytdlp_status = "Not installed"
+                    
+                try:
+                    result = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                    if result.returncode == 0:
+                        first_line = result.stdout.splitlines()[0]
+                        ffmpeg_status = first_line.split("version")[1].strip().split()[0] if "version" in first_line else "Installed"
+                    else:
+                        ffmpeg_status = "Error running ffmpeg"
+                except FileNotFoundError:
+                    ffmpeg_status = "Not installed"
+
+                send_message({
+                    "status": "dependencies_status",
+                    "python": py_version,
+                    "ytdlp": ytdlp_status,
+                    "ffmpeg": ffmpeg_status
+                })
+            except Exception as e:
+                send_message({"status": "dependencies_error", "detail": str(e)})
+
+        elif action == "update_ytdlp":
+            try:
+                cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"]
+                result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                if result.returncode == 0:
+                    send_message({"status": "update_ok", "detail": "yt-dlp updated successfully!"})
+                else:
+                    cmd_fb = ["yt-dlp", "-U"]
+                    result_fb = subprocess.run(cmd_fb, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                    if result_fb.returncode == 0:
+                        send_message({"status": "update_ok", "detail": "yt-dlp updated successfully!"})
+                    else:
+                        err = result.stderr.strip() or result_fb.stderr.strip() or "Unknown error"
+                        send_message({"status": "update_error", "detail": f"Failed to update: {err}"})
+            except Exception as e:
+                send_message({"status": "update_error", "detail": str(e)})
 
         else:
             send_message({"status": "error", "detail": f"Unknown action: {action}"})

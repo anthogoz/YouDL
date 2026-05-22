@@ -159,6 +159,26 @@ export default defineBackground(() => {
         return true;
       }
 
+      if (message.type === 'check_dependencies') {
+        try {
+          ensureNativePort().postMessage({ action: 'check_dependencies' });
+          sendResponse({ success: true });
+        } catch (err: any) {
+          sendResponse({ success: false, error: err.message });
+        }
+        return true;
+      }
+
+      if (message.type === 'update_ytdlp') {
+        try {
+          ensureNativePort().postMessage({ action: 'update_ytdlp' });
+          sendResponse({ success: true });
+        } catch (err: any) {
+          sendResponse({ success: false, error: err.message });
+        }
+        return true;
+      }
+
       return false;
     },
   );
@@ -322,16 +342,49 @@ function handleNativeMessage(response: NativeMessage): void {
       broadcastState();
     }
     broadcastToExtension({ type: 'normalize_error', detail: response.detail });
+  } else if (response.status === 'dependencies_status') {
+    broadcastToExtension({
+      type: 'dependencies_status',
+      python: response.python,
+      ytdlp: response.ytdlp,
+      ffmpeg: response.ffmpeg,
+    });
+  } else if (response.status === 'dependencies_error') {
+    broadcastToExtension({
+      type: 'dependencies_error',
+      detail: response.detail,
+    });
+  } else if (response.status === 'update_ok') {
+    broadcastToExtension({
+      type: 'update_ok',
+      detail: response.detail,
+    });
+  } else if (response.status === 'update_error') {
+    broadcastToExtension({
+      type: 'update_error',
+      detail: response.detail,
+    });
   }
 }
 
 function handleNativeDisconnect(): void {
   nativePort = null;
-  if (downloadState.status === 'downloading' || downloadState.status === 'loading_info') {
+  const lastErr = browser.runtime.lastError;
+  let errMsg = 'Native host disconnected';
+  if (lastErr) {
+    errMsg = `Native host error: ${lastErr.message || 'connection failed'}. Please run install_host.bat as Administrator.`;
+  }
+  if (
+    downloadState.status === 'downloading' ||
+    downloadState.status === 'loading_info' ||
+    downloadState.status === 'converting' ||
+    downloadState.status === 'normalizing'
+  ) {
     downloadState.status = 'error';
-    downloadState.errorMessage = 'Native host disconnected';
+    downloadState.errorMessage = errMsg;
     broadcastState();
   }
+  broadcastToExtension({ type: 'native_host_error', detail: errMsg });
 }
 
 function fetchInfo(url: string): void {

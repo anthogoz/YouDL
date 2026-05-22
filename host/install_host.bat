@@ -64,6 +64,9 @@ echo   "path": "%HOST_DIR_ESC%run_host.bat",>> "%~dp0host.json"
 echo   "type": "stdio",>> "%~dp0host.json"
 echo   "allowed_origins": [>> "%~dp0host.json"
 echo     "chrome-extension://%EXT_ID%/">> "%~dp0host.json"
+echo   ],>> "%~dp0host.json"
+echo   "allowed_extensions": [>> "%~dp0host.json"
+echo     "youdl@lnkhey">> "%~dp0host.json"
 echo   ]>> "%~dp0host.json"
 echo }>> "%~dp0host.json"
 
@@ -76,6 +79,7 @@ set HOST_JSON_PATH=%~dp0host.json
 reg add "HKCU\Software\Google\Chrome\NativeMessagingHosts\%HOST_NAME%" /ve /t REG_SZ /d "%HOST_JSON_PATH%" /f >nul 2>&1
 reg add "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\%HOST_NAME%" /ve /t REG_SZ /d "%HOST_JSON_PATH%" /f >nul 2>&1
 reg add "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\%HOST_NAME%" /ve /t REG_SZ /d "%HOST_JSON_PATH%" /f >nul 2>&1
+reg add "HKCU\Software\Mozilla\NativeMessagingHosts\%HOST_NAME%" /ve /t REG_SZ /d "%HOST_JSON_PATH%" /f >nul 2>&1
 
 if %ERRORLEVEL% EQU 0 (
     echo.
