@@ -22,8 +22,8 @@ export default defineConfig({
     name: 'YouDL',
     description:
       'Download media from virtually any website (YouTube, SoundCloud, etc.) as Audio or Video.',
-    permissions: ['activeTab', 'nativeMessaging', 'storage'],
-    host_permissions: ['http://127.0.0.1/*'],
+    permissions: ['activeTab', 'nativeMessaging', 'storage', 'cookies'],
+    host_permissions: ['http://127.0.0.1/*', '<all_urls>'],
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'; media-src 'self' http://127.0.0.1:*;",
     },

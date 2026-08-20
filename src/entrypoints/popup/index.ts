@@ -43,6 +43,7 @@ const importFileBtn = document.getElementById('importFileBtn') as HTMLButtonElem
 const twitterToggle = document.getElementById('twitterToggle') as HTMLInputElement;
 const subtitlesToggle = document.getElementById('subtitlesToggle') as HTMLInputElement;
 const normalizeToggle = document.getElementById('normalizeToggle') as HTMLInputElement;
+const cookiesToggle = document.getElementById('cookiesToggle') as HTMLInputElement;
 const convertTwitterBtn = document.getElementById('convertTwitterBtn') as HTMLButtonElement;
 const convertProgressSection = document.getElementById('convertProgressSection') as HTMLDivElement;
 const convertProgressPercent = document.getElementById('convertProgressPercent') as HTMLSpanElement;
@@ -73,6 +74,7 @@ let customDownloadPath = '';
 let alwaysConvertTwitter = false;
 let alwaysDownloadSubtitles = true;
 let alwaysNormalizeAudio = true;
+let useBrowserCookies = false;
 
 // ── Initialization ──
 browser.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
@@ -102,6 +104,7 @@ browser.storage.local
     'alwaysConvertTwitter',
     'alwaysDownloadSubtitles',
     'alwaysNormalizeAudio',
+    'useBrowserCookies',
   ])
   .then((res) => {
     if (res.customDownloadPath) {
@@ -124,6 +127,10 @@ browser.storage.local
     } else {
       normalizeToggle.checked = true;
     }
+    if (res.useBrowserCookies) {
+      useBrowserCookies = true;
+      cookiesToggle.checked = true;
+    }
   });
 
 // Twitter/X toggle persistence
@@ -142,6 +149,12 @@ subtitlesToggle.addEventListener('change', () => {
 normalizeToggle.addEventListener('change', () => {
   alwaysNormalizeAudio = normalizeToggle.checked;
   browser.storage.local.set({ alwaysNormalizeAudio });
+});
+
+// Browser cookies toggle persistence
+cookiesToggle.addEventListener('change', () => {
+  useBrowserCookies = cookiesToggle.checked;
+  browser.storage.local.set({ useBrowserCookies });
 });
 
 // ── Download History ──

@@ -200,6 +200,12 @@ input:checked + .slider::before {
   text-overflow: ellipsis;
 }
 
+select.path-input {
+  width: 100%;
+  cursor: pointer;
+  appearance: auto;
+}
+
 .setting-hint {
   font-size: 0.7rem;
   color: var(--accent-secondary);

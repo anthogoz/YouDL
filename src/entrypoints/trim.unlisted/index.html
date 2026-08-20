@@ -57,6 +57,31 @@
       <video id="videoPlayer" class="video-player" preload="auto">
         <track kind="captions" />
       </video>
+      <!-- Floating Crop Button -->
+      <button type="button" class="player-floating-btn" id="cropToggleBtn" title="Crop Video Frame (C)">
+        <span class="btn-icon">⛶</span> Recadrer
+      </button>
+      <!-- Visual Crop Overlay -->
+      <div id="cropOverlay" class="crop-overlay hidden">
+        <div class="crop-box" id="cropBox">
+          <div class="crop-handle handle-tl" data-handle="tl"></div>
+          <div class="crop-handle handle-tr" data-handle="tr"></div>
+          <div class="crop-handle handle-bl" data-handle="bl"></div>
+          <div class="crop-handle handle-br" data-handle="br"></div>
+        </div>
+      </div>
+      <!-- Crop Floating Toolbar -->
+      <div class="crop-toolbar hidden" id="cropToolbar">
+        <span class="crop-toolbar-title">Crop:</span>
+        <div class="crop-presets">
+          <button type="button" class="preset-btn active" data-ratio="free">Free</button>
+          <button type="button" class="preset-btn" data-ratio="16:9">16:9</button>
+          <button type="button" class="preset-btn" data-ratio="9:16">9:16</button>
+          <button type="button" class="preset-btn" data-ratio="1:1">1:1</button>
+        </div>
+        <span class="crop-dimensions" id="cropDimensions">-- x --</span>
+        <button type="button" class="crop-toolbar-btn" id="cropResetBtn">Reset</button>
+      </div>
       <div class="audio-visualizer hidden" id="audioVisualizer">
         <div class="vinyl-record">
           <div class="vinyl-center"></div>
@@ -170,16 +195,44 @@
         <span class="export-filename" id="outputFileName">_trimmed.mp4</span>
       </div>
       <div class="export-options">
-        <label class="option-label" id="normalizeOption" title="Normalise le volume de l'audio">
-          <input type="checkbox" id="normalizeAudioCheckbox" checked />
-          <span>Normalize Audio</span>
-        </label>
-        <label class="option-label" id="twitterOption" title="Convertit pour Twitter (MP4 H.264/AAC)">
-          <input type="checkbox" id="convertTwitterCheckbox" />
-          <span>Twitter Mode</span>
-        </label>
+        <!-- Video Options Group -->
+        <div class="export-group" id="videoOptionsGroup">
+          <label class="option-label" id="normalizeOption" title="Normalise le volume de l'audio">
+            <input type="checkbox" id="normalizeAudioCheckbox" checked />
+            <span>Normalize Audio</span>
+          </label>
+          <label class="option-label" id="twitterOption" title="Convertit pour Twitter (MP4 H.264/AAC)">
+            <input type="checkbox" id="convertTwitterCheckbox" />
+            <span>Twitter Mode</span>
+          </label>
+        </div>
+        <!-- GIF Options Group (Initially hidden) -->
+        <div class="export-group hidden" id="gifOptionsGroup">
+          <div class="gif-settings" id="gifSettings">
+            <span class="setting-label">FPS:</span>
+            <select id="gifFpsSelect" title="GIF Frame Rate">
+              <option value="10">10 FPS</option>
+              <option value="12" selected>12 FPS</option>
+              <option value="15">15 FPS</option>
+              <option value="20">20 FPS</option>
+              <option value="24">24 FPS</option>
+            </select>
+            <span class="setting-label" style="margin-left: 8px;">Largeur:</span>
+            <select id="gifWidthSelect" title="GIF Width">
+              <option value="320" selected>320px</option>
+              <option value="480">480px</option>
+              <option value="640">640px</option>
+              <option value="original">Original</option>
+            </select>
+          </div>
+        </div>
       </div>
       <div class="export-actions">
+        <!-- Segmented Format Toggle -->
+        <div class="format-toggle" id="formatToggle">
+          <button type="button" class="format-btn active" data-format="video">Video</button>
+          <button type="button" class="format-btn" data-format="gif">GIF</button>
+        </div>
         <button type="button" class="export-btn-cancel" id="cancelTrimBtn">Close</button>
         <button type="button" class="export-btn" id="exportBtn">
           <span class="export-icon">✂️</span> Export Trim

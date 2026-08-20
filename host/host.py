@@ -52,6 +52,115 @@ def clean_url(url):
     return url
 
 
+ALLOWED_COOKIE_BROWSERS = {
+    "brave",
+    "chrome",
+    "chromium",
+    "edge",
+    "firefox",
+    "opera",
+    "safari",
+    "vivaldi",
+    "whale",
+}
+
+_js_runtime_args_cache = None
+
+
+def get_js_runtime_args():
+    """
+    YouTube + cookies often needs a JS runtime to solve challenges,
+    otherwise formats go missing and -f selection fails.
+    Prefer deno (yt-dlp default), fall back to node.
+    """
+    global _js_runtime_args_cache
+    if _js_runtime_args_cache is not None:
+        return list(_js_runtime_args_cache)
+
+    import shutil
+    if shutil.which("deno"):
+        _js_runtime_args_cache = ["--js-runtimes", "deno"]
+    elif shutil.which("node"):
+        _js_runtime_args_cache = ["--js-runtimes", "node"]
+    else:
+        _js_runtime_args_cache = []
+    return list(_js_runtime_args_cache)
+
+
+def video_format_for_quality(quality):
+    """
+    Build a resilient format selector.
+    Many YouTube videos are DASH-only (no progressive 'best'), so never end on bare 'best'.
+    """
+    if quality == "1080":
+        # Prefer H.264+AAC MP4 for editor compatibility, then any 1080p, then best overall.
+        return (
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+            "bestvideo[height<=1080][ext=mp4]+bestaudio/"
+            "bv*[height<=1080]+ba/"
+            "bv*+ba/b"
+        )
+    if quality == "720":
+        return (
+            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
+            "bestvideo[height<=720][ext=mp4]+bestaudio/"
+            "bv*[height<=720]+ba/"
+            "bv*+ba/b"
+        )
+    # best / unknown
+    return "bv*+ba/b"
+
+
+def write_temp_cookies_file(cookies_txt):
+    """Write Netscape cookies.txt content to a temp file. Returns path or None."""
+    if not cookies_txt or not isinstance(cookies_txt, str):
+        return None
+    # Cap size to avoid abuse (Native Messaging already limits to 1 MB)
+    if len(cookies_txt) > 512 * 1024:
+        return None
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix="youdl_cookies_", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(cookies_txt)
+        return path
+    except Exception:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        return None
+
+
+def append_cookies_args(cmd, cookies_from_browser=None, cookies_file=None):
+    """
+    Prefer an exported cookies.txt file (avoids Chrome DPAPI/ABE issues).
+    Fall back to --cookies-from-browser for whitelisted browser names.
+    """
+    if cookies_file and os.path.isfile(cookies_file):
+        cmd.extend(["--cookies", cookies_file])
+        return
+    if not cookies_from_browser:
+        return
+    browser = str(cookies_from_browser).strip().lower()
+    browser_name = browser.split(":", 1)[0].strip()
+    if browser_name in ALLOWED_COOKIE_BROWSERS:
+        cmd.extend(["--cookies-from-browser", str(cookies_from_browser).strip()])
+
+
+def cleanup_cookies_file(path):
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+
+
 MAX_MESSAGE_SIZE = 1024 * 1024  # 1 MB — Chrome enforces this limit too
 
 
@@ -251,9 +360,10 @@ def stop_file_server():
 
 # ── FFmpeg Trim ──
 
-def trim_video(input_path, start_time, end_time, progress_callback, normalize_audio=False, convert_twitter=False):
+def trim_video(input_path, start_time, end_time, progress_callback, normalize_audio=False, convert_twitter=False, export_gif=False, gif_fps=15, gif_width="480", crop=None):
     """
-    Trim a media file using ffmpeg in a single pass, with optional audio normalization and Twitter optimization.
+    Trim a media file using ffmpeg in a single pass, with optional audio normalization, Twitter optimization,
+    visual cropping, and GIF export.
     Returns the output file path on success.
     """
     input_path = os.path.normpath(os.path.abspath(input_path))
@@ -261,20 +371,32 @@ def trim_video(input_path, start_time, end_time, progress_callback, normalize_au
     filename = os.path.basename(input_path)
     base, ext = os.path.splitext(filename)
     
-    # Create Trim directory in the same folder as input file
-    trim_dir = os.path.join(input_dir, "Trim")
-    os.makedirs(trim_dir, exist_ok=True)
-    
     ext_lower = ext.lower()
     is_audio = ext_lower in [".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"]
 
+    # Create Trim or GIF directory in the same folder as input file
+    if export_gif and not is_audio:
+        trim_dir = os.path.join(input_dir, "GIF")
+    else:
+        trim_dir = os.path.join(input_dir, "Trim")
+    os.makedirs(trim_dir, exist_ok=True)
+
     suffix = "_trimmed"
+    if crop and not is_audio:
+        suffix += "_cropped"
     if normalize_audio:
         suffix += "_normalized"
     if convert_twitter and not is_audio:
         suffix += "_twitter"
+    if export_gif and not is_audio:
+        suffix += "_animated"
 
-    out_ext = ".mp4" if (convert_twitter and not is_audio) else ext
+    out_ext = ext
+    if export_gif and not is_audio:
+        out_ext = ".gif"
+    elif convert_twitter and not is_audio:
+        out_ext = ".mp4"
+        
     output_path = os.path.join(trim_dir, f"{base}{suffix}{out_ext}")
 
     # If output already exists, add a number
@@ -308,37 +430,100 @@ def trim_video(input_path, start_time, end_time, progress_callback, normalize_au
         else:
             cmd.extend(["-c", "copy"])
     else:
-        if convert_twitter:
+        if export_gif:
+            # Build filters for GIF
+            gif_filters = []
+            if crop:
+                cx, cy = int(crop.get("x", 0)), int(crop.get("y", 0))
+                cw, ch = int(crop.get("w", 100)), int(crop.get("h", 100))
+                cw = cw - (cw % 2)
+                ch = ch - (ch % 2)
+                gif_filters.append(f"crop={cw}:{ch}:{cx}:{cy}")
+            
+            gif_filters.append(f"fps={gif_fps}")
+            if gif_width != "original":
+                gif_filters.append(f"scale={gif_width}:-1:flags=lanczos")
+            
+            filter_str = ",".join(gif_filters)
+            filter_complex = f"[0:v]{filter_str},split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle"
+            
             cmd.extend([
-                "-c:v", "libx264",
-                "-profile:v", "high",
-                "-level:v", "4.2",
-                "-pix_fmt", "yuv420p",
-                "-preset", "veryfast",
-                "-crf", "22",
-                "-vf", "scale='min(1920,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-ac", "2",
-                "-ar", "44100",
-                "-movflags", "+faststart",
+                "-filter_complex", filter_complex,
+                "-an"
             ])
-            if normalize_audio:
-                cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
-        else:
-            if ext_lower in [".mp4", ".mkv", ".mov"]:
-                cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
-                if normalize_audio:
-                    cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
-            elif ext_lower == ".webm":
-                cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "192k"])
+        elif crop:
+            # Crop is enabled, so we must transcode the video stream
+            cx, cy = int(crop.get("x", 0)), int(crop.get("y", 0))
+            cw, ch = int(crop.get("w", 100)), int(crop.get("h", 100))
+            cw = cw - (cw % 2)
+            ch = ch - (ch % 2)
+            
+            vf_filters = [f"crop={cw}:{ch}:{cx}:{cy}"]
+            
+            if convert_twitter:
+                vf_filters.append("scale='min(1920,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2")
+                cmd.extend([
+                    "-c:v", "libx264",
+                    "-profile:v", "high",
+                    "-level:v", "4.2",
+                    "-pix_fmt", "yuv420p",
+                    "-preset", "veryfast",
+                    "-crf", "22",
+                    "-vf", ",".join(vf_filters),
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-ac", "2",
+                    "-ar", "44100",
+                    "-movflags", "+faststart",
+                ])
                 if normalize_audio:
                     cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
             else:
+                if ext_lower == ".webm":
+                    cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-vf", ",".join(vf_filters)])
+                    if normalize_audio:
+                        cmd.extend(["-c:a", "libopus", "-b:a", "192k", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                    else:
+                        cmd.extend(["-c:a", "libopus", "-b:a", "192k"])
+                else: # mp4, mkv, mov
+                    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-vf", ",".join(vf_filters)])
+                    if normalize_audio:
+                        cmd.extend(["-c:a", "aac", "-b:a", "320k", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                    else:
+                        cmd.extend(["-c:a", "copy"])
+        else:
+            # Fallback to copy/transcode without crop
+            if convert_twitter:
+                cmd.extend([
+                    "-c:v", "libx264",
+                    "-profile:v", "high",
+                    "-level:v", "4.2",
+                    "-pix_fmt", "yuv420p",
+                    "-preset", "veryfast",
+                    "-crf", "22",
+                    "-vf", "scale='min(1920,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-ac", "2",
+                    "-ar", "44100",
+                    "-movflags", "+faststart",
+                ])
                 if normalize_audio:
-                    cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                    cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+            else:
+                if ext_lower in [".mp4", ".mkv", ".mov"]:
+                    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "320k"])
+                    if normalize_audio:
+                        cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                elif ext_lower == ".webm":
+                    cmd.extend(["-c:v", "libvpx-vp9", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "192k"])
+                    if normalize_audio:
+                        cmd.extend(["-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
                 else:
-                    cmd.extend(["-c", "copy"])
+                    if normalize_audio:
+                        cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5"])
+                    else:
+                        cmd.extend(["-c", "copy"])
 
     cmd.extend([
         "-avoid_negative_ts", "make_zero",
@@ -691,199 +876,200 @@ def normalize_audio(input_path, progress_callback):
     return output_path
 
 
-def download_media(url, format_type, progress_callback, quality="best", custom_path=None, download_subtitles=False):
+def download_media(url, format_type, progress_callback, quality="best", custom_path=None, download_subtitles=False, cookies_from_browser=None, cookies_txt=None):
     """
     Download media from a URL using yt-dlp.
     format_type can be 'audio' or 'video'.
     quality can be 'best', '320', '128' for audio, or '1080', '720' for video.
     custom_path allows overriding the default output directory.
+    cookies_txt / cookies_from_browser enable auth for private/restricted videos.
     Calls progress_callback with updates.
     Returns (target_dir, last_file_path) on success.
     """
     url = clean_url(url)
+    cookies_file = write_temp_cookies_file(cookies_txt)
     
     if custom_path and os.path.exists(custom_path):
         downloads_dir = Path(custom_path)
     else:
         downloads_dir = DOWNLOADS_DIR
     
-    if format_type == "audio":
-        target_dir = downloads_dir / "Audio"
-        os.makedirs(target_dir, exist_ok=True)
-        output_template = str(target_dir / "%(title)s.%(ext)s")
-        
-        audio_quality = "0" # Default best (320)
-        if quality == "128":
-            audio_quality = "5"
-        
-        cmd = [
-            "yt-dlp",
-            "--no-warnings",
-            "--newline",
-            "--extract-audio",
-            "--audio-format", "mp3",
-            "--audio-quality", audio_quality,
-            "--embed-metadata",
-            "--embed-thumbnail",
-            "--output", output_template,
-            "--no-simulate",
-        ]
-        
-        if download_subtitles:
-            cmd.extend([
-                "--ignore-errors",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs", "fr,en",
-                "--convert-subs", "srt"
-            ])
+    try:
+        if format_type == "audio":
+            target_dir = downloads_dir / "Audio"
+            os.makedirs(target_dir, exist_ok=True)
+            output_template = str(target_dir / "%(title)s.%(ext)s")
             
-        cmd.append(url)
-    else:  # video
-        target_dir = downloads_dir / "Video"
-        os.makedirs(target_dir, exist_ok=True)
-        output_template = str(target_dir / "%(title)s.%(ext)s")
-        
-        # Quality selection for video
-        if quality == "best":
-            # For the absolute best quality (e.g. 4K, 1440p), allow VP9/AV1 since YouTube does not provide them in H.264.
-            video_format = "bestvideo+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-        elif quality == "1080":
-            # For 1080p, prefer standard MP4 + H.264 video + AAC audio for direct video editor compatibility.
-            video_format = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
-        elif quality == "720":
-            # For 720p, prefer H.264 video.
-            video_format = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]"
-
-        cmd = [
-            "yt-dlp",
-            "--no-warnings",
-            "--newline",
-            "--format", video_format,
-            "--merge-output-format", "mp4",
-            "--embed-metadata",
-            "--embed-thumbnail",
-            "--output", output_template,
-            "--no-simulate",
-        ]
-        
-        if download_subtitles:
-            cmd.extend([
-                "--ignore-errors",
-                "--write-subs",
-                "--write-auto-subs",
-                "--embed-subs",
-                "--sub-langs", "fr,en",
-                "--convert-subs", "srt"
-            ])
+            audio_quality = "0" # Default best (320)
+            if quality == "128":
+                audio_quality = "5"
             
-        cmd.append(url)
+            cmd = [
+                "yt-dlp",
+                "--no-warnings",
+                "--newline",
+                "--extract-audio",
+                "--audio-format", "mp3",
+                "--audio-quality", audio_quality,
+                "--embed-metadata",
+                "--embed-thumbnail",
+                "--output", output_template,
+                "--no-simulate",
+            ]
+            cmd.extend(get_js_runtime_args())
+            
+            if download_subtitles:
+                cmd.extend([
+                    "--ignore-errors",
+                    "--write-subs",
+                    "--write-auto-subs",
+                    "--sub-langs", "fr,en",
+                    "--convert-subs", "srt"
+                ])
 
-    env = os.environ.copy()
-    env["PYTHONIOENCODING"] = "utf-8"
-
-    last_file = None
-    error_lines = []
-
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-
-    for line in iter(process.stdout.readline, ''):
-        line = line.strip()
-        if not line:
-            continue
-
-        # Strip ANSI escape codes
-        clean_line = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', line)
-
-        if "ERROR:" in clean_line or "error" in clean_line.lower():
-            error_lines.append(clean_line)
-
-        percent_match = re.search(r'\[download\]\s+(?P<percent>[0-9.]+)%', clean_line)
-        if percent_match:
-            try:
-                percent = float(percent_match.group('percent'))
-                size_match = re.search(r'of\s+([~0-9.a-zA-Z]+)', clean_line)
-                speed_match = re.search(r'at\s+([~0-9.a-zA-Z/]+)', clean_line)
-                eta_match = re.search(r'ETA\s+([0-9:]+)', clean_line)
+            append_cookies_args(cmd, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
                 
-                progress_callback({
-                    "status": "progress",
-                    "percent": percent,
-                    "size": size_match.group(1) if size_match else "",
-                    "speed": speed_match.group(1) if speed_match else "",
-                    "eta": eta_match.group(1) if eta_match else ""
-                })
-            except ConnectionError:
-                process.terminate()
-                raise
-            except Exception:
-                pass
-        else:
-            # Track the output file path from yt-dlp output
-            dest_match = re.search(r'Destination:\s+(.+)', clean_line)
-            merge_match = re.search(r'Merging formats into "(.+?)"', clean_line)
-            move_match = re.search(r'Moving file (.+?) to (.+)', clean_line)
-            already_match = re.search(r'\[download\]\s+(.+?)\s+has already been downloaded', clean_line)
+            cmd.append(url)
+        else:  # video
+            target_dir = downloads_dir / "Video"
+            os.makedirs(target_dir, exist_ok=True)
+            output_template = str(target_dir / "%(title)s.%(ext)s")
+            video_format = video_format_for_quality(quality)
 
-            if move_match:
-                last_file = move_match.group(2).strip().strip('"')
-            elif merge_match:
-                last_file = merge_match.group(1).strip()
-            elif already_match:
-                last_file = already_match.group(1).strip()
-            elif dest_match and not last_file:
-                last_file = dest_match.group(1).strip()
+            cmd = [
+                "yt-dlp",
+                "--no-warnings",
+                "--newline",
+                "--format", video_format,
+                "--merge-output-format", "mp4",
+                "--embed-metadata",
+                "--embed-thumbnail",
+                "--output", output_template,
+                "--no-simulate",
+            ]
+            cmd.extend(get_js_runtime_args())
+            
+            if download_subtitles:
+                cmd.extend([
+                    "--ignore-errors",
+                    "--write-subs",
+                    "--write-auto-subs",
+                    "--embed-subs",
+                    "--sub-langs", "fr,en",
+                    "--convert-subs", "srt"
+                ])
 
-            # Send general info messages so the user knows what's happening (e.g. downloading playlist)
-            if clean_line.startswith('[') or "Downloading" in clean_line:
+            append_cookies_args(cmd, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
+                
+            cmd.append(url)
+
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        last_file = None
+        error_lines = []
+
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+        for line in iter(process.stdout.readline, ''):
+            line = line.strip()
+            if not line:
+                continue
+
+            # Strip ANSI escape codes
+            clean_line = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', line)
+
+            if "ERROR:" in clean_line or "error" in clean_line.lower():
+                error_lines.append(clean_line)
+
+            percent_match = re.search(r'\[download\]\s+(?P<percent>[0-9.]+)%', clean_line)
+            if percent_match:
                 try:
+                    percent = float(percent_match.group('percent'))
+                    size_match = re.search(r'of\s+([~0-9.a-zA-Z]+)', clean_line)
+                    speed_match = re.search(r'at\s+([~0-9.a-zA-Z/]+)', clean_line)
+                    eta_match = re.search(r'ETA\s+([0-9:]+)', clean_line)
+                    
                     progress_callback({
-                        "status": "info",
-                        "text": clean_line
+                        "status": "progress",
+                        "percent": percent,
+                        "size": size_match.group(1) if size_match else "",
+                        "speed": speed_match.group(1) if speed_match else "",
+                        "eta": eta_match.group(1) if eta_match else ""
                     })
                 except ConnectionError:
                     process.terminate()
                     raise
+                except Exception:
+                    pass
+            else:
+                # Track the output file path from yt-dlp output
+                dest_match = re.search(r'Destination:\s+(.+)', clean_line)
+                merge_match = re.search(r'Merging formats into "(.+?)"', clean_line)
+                move_match = re.search(r'Moving file (.+?) to (.+)', clean_line)
+                already_match = re.search(r'\[download\]\s+(.+?)\s+has already been downloaded', clean_line)
 
-    process.stdout.close()
-    return_code = process.wait()
+                if move_match:
+                    last_file = move_match.group(2).strip().strip('"')
+                elif merge_match:
+                    last_file = merge_match.group(1).strip()
+                elif already_match:
+                    last_file = already_match.group(1).strip()
+                elif dest_match and not last_file:
+                    last_file = dest_match.group(1).strip()
 
-    if return_code != 0:
-        error_detail = " | ".join(error_lines[-2:]) if error_lines else "Check if FFmpeg is correctly installed if you are converting to MP3."
-        raise Exception(f"yt-dlp failed (code {return_code}): {error_detail}")
+                # Send general info messages so the user knows what's happening (e.g. downloading playlist)
+                if clean_line.startswith('[') or "Downloading" in clean_line:
+                    try:
+                        progress_callback({
+                            "status": "info",
+                            "text": clean_line
+                        })
+                    except ConnectionError:
+                        process.terminate()
+                        raise
 
-    if last_file and not os.path.isabs(last_file):
-        last_file = os.path.join(target_dir, last_file)
+        process.stdout.close()
+        return_code = process.wait()
 
-    # Clean up external subtitles for video if they are successfully embedded
-    if format_type == "video" and download_subtitles and last_file:
-        try:
-            video_path = Path(last_file)
-            video_dir = video_path.parent
-            video_stem = video_path.stem
-            
-            for item in video_dir.iterdir():
-                if item.is_file() and item.name.startswith(video_stem) and item.suffix.lower() in ['.srt', '.vtt', '.ass']:
-                    rel_name = item.name[len(video_stem):]
-                    if rel_name.startswith('.') and rel_name.count('.') >= 1:
-                        try:
-                            os.remove(item)
-                        except Exception:
-                            pass
-        except Exception:
-            pass
+        if return_code != 0:
+            error_detail = " | ".join(error_lines[-2:]) if error_lines else "Check if FFmpeg is correctly installed if you are converting to MP3."
+            raise Exception(f"yt-dlp failed (code {return_code}): {error_detail}")
 
-    # Return the directory and the actual file path
-    return str(target_dir), last_file
+        if last_file and not os.path.isabs(last_file):
+            last_file = os.path.join(target_dir, last_file)
+
+        # Clean up external subtitles for video if they are successfully embedded
+        if format_type == "video" and download_subtitles and last_file:
+            try:
+                video_path = Path(last_file)
+                video_dir = video_path.parent
+                video_stem = video_path.stem
+                
+                for item in video_dir.iterdir():
+                    if item.is_file() and item.name.startswith(video_stem) and item.suffix.lower() in ['.srt', '.vtt', '.ass']:
+                        rel_name = item.name[len(video_stem):]
+                        if rel_name.startswith('.') and rel_name.count('.') >= 1:
+                            try:
+                                os.remove(item)
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+        # Return the directory and the actual file path
+        return str(target_dir), last_file
+    finally:
+        cleanup_cookies_file(cookies_file)
 
 
 def main():
@@ -915,8 +1101,19 @@ def main():
             
             try:
                 # Use yt-dlp to get video metadata
-                cmd = ["yt-dlp", "-j", "--no-playlist", "--flat-playlist", url]
-                result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                cookies_file = write_temp_cookies_file(message.get("cookiesTxt"))
+                cmd = ["yt-dlp", "-j", "--no-playlist", "--flat-playlist"]
+                cmd.extend(get_js_runtime_args())
+                append_cookies_args(
+                    cmd,
+                    cookies_from_browser=message.get("cookiesFromBrowser"),
+                    cookies_file=cookies_file,
+                )
+                cmd.append(url)
+                try:
+                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                finally:
+                    cleanup_cookies_file(cookies_file)
                 
                 # If it fails to get JSON, we don't throw an error, we just send generic info
                 if result.returncode != 0 or not result.stdout.strip():
@@ -971,6 +1168,8 @@ def main():
             quality = message.get("quality", "best") # 'best', '1080', '720' etc.
             custom_path = message.get("customPath", None)
             download_subtitles = message.get("downloadSubtitles", False)
+            cookies_from_browser = message.get("cookiesFromBrowser", None)
+            cookies_txt = message.get("cookiesTxt", None)
             
             if not url:
                 send_message({"status": "error", "detail": "No URL provided"})
@@ -983,7 +1182,9 @@ def main():
                 # Pass quality info to download_media
                 target_dir, last_file = download_media(
                     url, format_type, send_message, 
-                    quality=quality, custom_path=custom_path, download_subtitles=download_subtitles
+                    quality=quality, custom_path=custom_path, download_subtitles=download_subtitles,
+                    cookies_from_browser=cookies_from_browser,
+                    cookies_txt=cookies_txt,
                 )
                 send_message({
                     "status": "ok",
@@ -1051,6 +1252,10 @@ def main():
             end_time = message.get("endTime", 0)
             normalize_audio_flag = message.get("normalizeAudio", False)
             convert_twitter_flag = message.get("convertTwitter", False)
+            export_gif_flag = message.get("exportGif", False)
+            gif_fps = message.get("gifFps", 15)
+            gif_width = message.get("gifWidth", "480")
+            crop_info = message.get("crop", None)
 
             if not input_path:
                 send_message({"status": "trim_error", "detail": "No input file provided"})
@@ -1072,7 +1277,11 @@ def main():
                 output_path = trim_video(
                     input_path, start_time, end_time, trim_cb,
                     normalize_audio=normalize_audio_flag,
-                    convert_twitter=convert_twitter_flag
+                    convert_twitter=convert_twitter_flag,
+                    export_gif=export_gif_flag,
+                    gif_fps=gif_fps,
+                    gif_width=gif_width,
+                    crop=crop_info
                 )
 
                 send_message({
