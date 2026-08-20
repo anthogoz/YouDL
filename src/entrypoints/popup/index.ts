@@ -74,7 +74,7 @@ let customDownloadPath = '';
 let alwaysConvertTwitter = false;
 let alwaysDownloadSubtitles = true;
 let alwaysNormalizeAudio = true;
-let useBrowserCookies = false;
+let useBrowserCookies = true;
 
 // ── Initialization ──
 browser.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
@@ -127,7 +127,10 @@ browser.storage.local
     } else {
       normalizeToggle.checked = true;
     }
-    if (res.useBrowserCookies) {
+    if (res.useBrowserCookies !== undefined) {
+      useBrowserCookies = res.useBrowserCookies;
+      cookiesToggle.checked = res.useBrowserCookies;
+    } else {
       useBrowserCookies = true;
       cookiesToggle.checked = true;
     }
