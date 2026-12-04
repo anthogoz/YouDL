@@ -136,20 +136,37 @@ def write_temp_cookies_file(cookies_txt):
         return None
 
 
-def append_cookies_args(cmd, cookies_from_browser=None, cookies_file=None):
+def build_cookie_args(cookies_from_browser=None, cookies_file=None):
     """
     Prefer an exported cookies.txt file (avoids Chrome DPAPI/ABE issues).
     Fall back to --cookies-from-browser for whitelisted browser names.
     """
     if cookies_file and os.path.isfile(cookies_file):
-        cmd.extend(["--cookies", cookies_file])
-        return
+        return ["--cookies", cookies_file]
     if not cookies_from_browser:
-        return
+        return []
     browser = str(cookies_from_browser).strip().lower()
     browser_name = browser.split(":", 1)[0].strip()
     if browser_name in ALLOWED_COOKIE_BROWSERS:
-        cmd.extend(["--cookies-from-browser", str(cookies_from_browser).strip()])
+        return ["--cookies-from-browser", str(cookies_from_browser).strip()]
+    return []
+
+
+# With account cookies, yt-dlp switches YouTube to "logged-in" player clients.
+# When YouTube changes something on those clients they can return no media
+# formats at all, while the anonymous clients still work. These errors mean
+# "retry without cookies" is worth a shot.
+COOKIE_FALLBACK_ERRORS = (
+    "requested format is not available",
+    "only images are available",
+    "no video formats found",
+    "the page needs to be reloaded",
+)
+
+
+def is_cookie_fallback_error(error_lines):
+    text = " ".join(error_lines).lower()
+    return any(marker in text for marker in COOKIE_FALLBACK_ERRORS)
 
 
 def cleanup_cookies_file(path):
@@ -876,6 +893,90 @@ def normalize_audio(input_path, progress_callback):
     return output_path
 
 
+def run_ytdlp(cmd, progress_callback):
+    """
+    Run a yt-dlp download command and stream its progress to progress_callback.
+    Returns (return_code, error_lines, last_file).
+    """
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    last_file = None
+    error_lines = []
+
+    process = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+    for line in iter(process.stdout.readline, ''):
+        line = line.strip()
+        if not line:
+            continue
+
+        # Strip ANSI escape codes
+        clean_line = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', line)
+
+        if "ERROR:" in clean_line or "error" in clean_line.lower():
+            error_lines.append(clean_line)
+
+        percent_match = re.search(r'\[download\]\s+(?P<percent>[0-9.]+)%', clean_line)
+        if percent_match:
+            try:
+                percent = float(percent_match.group('percent'))
+                size_match = re.search(r'of\s+([~0-9.a-zA-Z]+)', clean_line)
+                speed_match = re.search(r'at\s+([~0-9.a-zA-Z/]+)', clean_line)
+                eta_match = re.search(r'ETA\s+([0-9:]+)', clean_line)
+                
+                progress_callback({
+                    "status": "progress",
+                    "percent": percent,
+                    "size": size_match.group(1) if size_match else "",
+                    "speed": speed_match.group(1) if speed_match else "",
+                    "eta": eta_match.group(1) if eta_match else ""
+                })
+            except ConnectionError:
+                process.terminate()
+                raise
+            except Exception:
+                pass
+        else:
+            # Track the output file path from yt-dlp output
+            dest_match = re.search(r'Destination:\s+(.+)', clean_line)
+            merge_match = re.search(r'Merging formats into "(.+?)"', clean_line)
+            move_match = re.search(r'Moving file (.+?) to (.+)', clean_line)
+            already_match = re.search(r'\[download\]\s+(.+?)\s+has already been downloaded', clean_line)
+
+            if move_match:
+                last_file = move_match.group(2).strip().strip('"')
+            elif merge_match:
+                last_file = merge_match.group(1).strip()
+            elif already_match:
+                last_file = already_match.group(1).strip()
+            elif dest_match and not last_file:
+                last_file = dest_match.group(1).strip()
+
+            # Send general info messages so the user knows what's happening (e.g. downloading playlist)
+            if clean_line.startswith('[') or "Downloading" in clean_line:
+                try:
+                    progress_callback({
+                        "status": "info",
+                        "text": clean_line
+                    })
+                except ConnectionError:
+                    process.terminate()
+                    raise
+
+    process.stdout.close()
+    return process.wait(), error_lines, last_file
+
+
 def download_media(url, format_type, progress_callback, quality="best", custom_path=None, download_subtitles=False, cookies_from_browser=None, cookies_txt=None):
     """
     Download media from a URL using yt-dlp.
@@ -926,10 +1027,6 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
                     "--sub-langs", "fr,en",
                     "--convert-subs", "srt"
                 ])
-
-            append_cookies_args(cmd, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
-                
-            cmd.append(url)
         else:  # video
             target_dir = downloads_dir / "Video"
             os.makedirs(target_dir, exist_ok=True)
@@ -959,87 +1056,18 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
                     "--convert-subs", "srt"
                 ])
 
-            append_cookies_args(cmd, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
-                
-            cmd.append(url)
+        cookie_args = build_cookie_args(cookies_from_browser, cookies_file)
+        return_code, error_lines, last_file = run_ytdlp(cmd + cookie_args + [url], progress_callback)
 
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-
-        last_file = None
-        error_lines = []
-
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-
-        for line in iter(process.stdout.readline, ''):
-            line = line.strip()
-            if not line:
-                continue
-
-            # Strip ANSI escape codes
-            clean_line = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', line)
-
-            if "ERROR:" in clean_line or "error" in clean_line.lower():
-                error_lines.append(clean_line)
-
-            percent_match = re.search(r'\[download\]\s+(?P<percent>[0-9.]+)%', clean_line)
-            if percent_match:
-                try:
-                    percent = float(percent_match.group('percent'))
-                    size_match = re.search(r'of\s+([~0-9.a-zA-Z]+)', clean_line)
-                    speed_match = re.search(r'at\s+([~0-9.a-zA-Z/]+)', clean_line)
-                    eta_match = re.search(r'ETA\s+([0-9:]+)', clean_line)
-                    
-                    progress_callback({
-                        "status": "progress",
-                        "percent": percent,
-                        "size": size_match.group(1) if size_match else "",
-                        "speed": speed_match.group(1) if speed_match else "",
-                        "eta": eta_match.group(1) if eta_match else ""
-                    })
-                except ConnectionError:
-                    process.terminate()
-                    raise
-                except Exception:
-                    pass
-            else:
-                # Track the output file path from yt-dlp output
-                dest_match = re.search(r'Destination:\s+(.+)', clean_line)
-                merge_match = re.search(r'Merging formats into "(.+?)"', clean_line)
-                move_match = re.search(r'Moving file (.+?) to (.+)', clean_line)
-                already_match = re.search(r'\[download\]\s+(.+?)\s+has already been downloaded', clean_line)
-
-                if move_match:
-                    last_file = move_match.group(2).strip().strip('"')
-                elif merge_match:
-                    last_file = merge_match.group(1).strip()
-                elif already_match:
-                    last_file = already_match.group(1).strip()
-                elif dest_match and not last_file:
-                    last_file = dest_match.group(1).strip()
-
-                # Send general info messages so the user knows what's happening (e.g. downloading playlist)
-                if clean_line.startswith('[') or "Downloading" in clean_line:
-                    try:
-                        progress_callback({
-                            "status": "info",
-                            "text": clean_line
-                        })
-                    except ConnectionError:
-                        process.terminate()
-                        raise
-
-        process.stdout.close()
-        return_code = process.wait()
+        if return_code != 0 and cookie_args and is_cookie_fallback_error(error_lines):
+            progress_callback({
+                "status": "info",
+                "text": "[YouDL] No formats available with browser cookies, retrying without them...",
+            })
+            first_error_lines = error_lines
+            return_code, error_lines, last_file = run_ytdlp(cmd + [url], progress_callback)
+            if return_code != 0 and not error_lines:
+                error_lines = first_error_lines
 
         if return_code != 0:
             error_detail = " | ".join(error_lines[-2:]) if error_lines else "Check if FFmpeg is correctly installed if you are converting to MP3."
@@ -1104,14 +1132,14 @@ def main():
                 cookies_file = write_temp_cookies_file(message.get("cookiesTxt"))
                 cmd = ["yt-dlp", "-j", "--no-playlist", "--flat-playlist"]
                 cmd.extend(get_js_runtime_args())
-                append_cookies_args(
-                    cmd,
+                cookie_args = build_cookie_args(
                     cookies_from_browser=message.get("cookiesFromBrowser"),
                     cookies_file=cookies_file,
                 )
-                cmd.append(url)
                 try:
-                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                    result = subprocess.run(cmd + cookie_args + [url], capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+                    if cookie_args and result.returncode != 0 and is_cookie_fallback_error([result.stderr or ""]):
+                        result = subprocess.run(cmd + [url], capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
                 finally:
                     cleanup_cookies_file(cookies_file)
                 
