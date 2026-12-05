@@ -353,6 +353,17 @@ select.path-input {
   margin-top: 4px;
 }
 
+.video-uploader.has-error {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--warning);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 /* ── Status Bar ── */
 .status-bar {
   display: flex;

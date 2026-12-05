@@ -30,6 +30,8 @@ export interface DownloadState {
   format: FormatType;
   quality: string;
   playlistCount?: number;
+  /** Why media info could not be read (shown under the title), empty if none */
+  infoError?: string;
 }
 
 export interface DownloadHistoryItem {
@@ -78,6 +80,7 @@ export interface NativeInfoResult {
   duration: string;
   uploader: string;
   playlistCount?: number;
+  infoError?: string;
 }
 
 export interface NativeServeFile {

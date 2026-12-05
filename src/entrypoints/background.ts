@@ -213,6 +213,7 @@ function handleNativeMessage(response: NativeMessage): void {
     downloadState.duration = response.duration;
     downloadState.uploader = response.uploader;
     downloadState.playlistCount = response.playlistCount;
+    downloadState.infoError = response.infoError || '';
     broadcastState();
   } else if (response.status === 'progress') {
     downloadState.status = 'downloading';
@@ -439,7 +440,8 @@ function formatNetscapeCookies(cookies: Array<{
 
 async function exportCookiesTxt(pageUrl: string): Promise<string | undefined> {
   const res = await browser.storage.local.get(['useBrowserCookies']);
-  if (!res.useBrowserCookies) return undefined;
+  // On by default: unset (never toggled) means enabled, like the popup shows it
+  if (res.useBrowserCookies === false) return undefined;
 
   const seen = new Set<string>();
   const cookies: Array<{
@@ -472,6 +474,7 @@ async function exportCookiesTxt(pageUrl: string): Promise<string | undefined> {
 function fetchInfo(url: string): void {
   downloadState.status = 'loading_info';
   downloadState.playlistCount = undefined;
+  downloadState.infoError = '';
   broadcastState();
   exportCookiesTxt(url).then((cookiesTxt) => {
     ensureNativePort().postMessage({ action: 'get_info', url, cookiesTxt });

@@ -349,7 +349,15 @@ function renderState(state: DownloadState): void {
   // 1. Metadata
   if (state.title) {
     videoTitle.textContent = state.title;
-    videoUploader.textContent = state.uploader || '';
+    if (state.infoError) {
+      videoUploader.textContent = `⚠ ${state.infoError}`;
+      videoUploader.title = state.infoError;
+      videoUploader.classList.add('has-error');
+    } else {
+      videoUploader.textContent = state.uploader || '';
+      videoUploader.removeAttribute('title');
+      videoUploader.classList.remove('has-error');
+    }
   }
   if (state.playlistCount && state.playlistCount > 1) {
     playlistBadge.textContent = `🎵 ${state.playlistCount}`;

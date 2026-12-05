@@ -12,6 +12,7 @@ import subprocess
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 import urllib.request
@@ -87,28 +88,128 @@ def get_js_runtime_args():
     return list(_js_runtime_args_cache)
 
 
-def video_format_for_quality(quality):
+# ── yt-dlp updates ──
+
+# The [default] extra pulls yt-dlp-ejs, which solves YouTube's JS challenges.
+# A plain "yt-dlp" install leaves it missing, or pinned to a stale version.
+YTDLP_PIP_SPEC = "yt-dlp[default]"
+YTDLP_AUTO_UPDATE_INTERVAL = 7 * 24 * 3600  # update at most once a week
+YTDLP_AUTO_UPDATE_RETRY = 24 * 3600  # after a failed attempt, wait a day
+HOST_STATE_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "YouDL" / "host_state.json"
+
+# Held while yt-dlp is being updated: nothing may run yt-dlp meanwhile.
+ytdlp_update_lock = threading.Lock()
+
+
+def load_host_state():
+    try:
+        with open(HOST_STATE_FILE, encoding="utf-8") as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_host_state(state):
+    try:
+        HOST_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(HOST_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+    except Exception:
+        pass
+
+
+def _seconds_since(timestamp):
+    try:
+        return time.time() - float(timestamp)
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def update_ytdlp():
     """
-    Build a resilient format selector.
-    Many YouTube videos are DASH-only (no progressive 'best'), so never end on bare 'best'.
+    Update yt-dlp and yt-dlp-ejs with pip, falling back to `yt-dlp -U` for
+    standalone installs. The caller must hold ytdlp_update_lock.
+    Returns (ok, detail).
     """
-    if quality == "1080":
-        # Prefer H.264+AAC MP4 for editor compatibility, then any 1080p, then best overall.
-        return (
-            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
-            "bestvideo[height<=1080][ext=mp4]+bestaudio/"
-            "bv*[height<=1080]+ba/"
-            "bv*+ba/b"
-        )
-    if quality == "720":
-        return (
-            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
-            "bestvideo[height<=720][ext=mp4]+bestaudio/"
-            "bv*[height<=720]+ba/"
-            "bv*+ba/b"
-        )
-    # best / unknown
-    return "bv*+ba/b"
+    run_kwargs = {
+        # Never let a child read Chrome's native-messaging pipe.
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", YTDLP_PIP_SPEC],
+        **run_kwargs,
+    )
+    if result.returncode != 0:
+        try:
+            fallback = subprocess.run(["yt-dlp", "-U"], **run_kwargs)
+        except FileNotFoundError:
+            fallback = None
+        if fallback is None or fallback.returncode != 0:
+            err = result.stderr.strip() or (fallback.stderr.strip() if fallback else "") or "Unknown error"
+            err = "\n".join(err.splitlines()[-3:])
+            return False, f"Failed to update: {err}"
+
+    state = load_host_state()
+    state["ytdlp_last_update"] = time.time()
+    save_host_state(state)
+    return True, "yt-dlp updated successfully!"
+
+
+def start_ytdlp_auto_update():
+    """
+    YouTube regularly breaks old yt-dlp versions. When the host starts and the
+    last update is over a week old, update yt-dlp in the background.
+    """
+    state = load_host_state()
+    if _seconds_since(state.get("ytdlp_last_update", 0)) < YTDLP_AUTO_UPDATE_INTERVAL:
+        return
+    if _seconds_since(state.get("ytdlp_last_attempt", 0)) < YTDLP_AUTO_UPDATE_RETRY:
+        return
+    state["ytdlp_last_attempt"] = time.time()
+    save_host_state(state)
+
+    # Take the lock before main() reads any message, so no yt-dlp run can
+    # start while pip is replacing its files. The worker releases it.
+    ytdlp_update_lock.acquire()
+
+    def worker():
+        try:
+            update_ytdlp()
+        except Exception:
+            pass
+        finally:
+            ytdlp_update_lock.release()
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def wait_for_ytdlp_update(progress_callback=None):
+    """Block until a running yt-dlp update has finished."""
+    if progress_callback and ytdlp_update_lock.locked():
+        progress_callback({"status": "info", "text": "[YouDL] Updating yt-dlp..."})
+    with ytdlp_update_lock:
+        pass
+
+
+VIDEO_FORMAT = "bv*+ba/b"
+
+
+def video_format_sort(quality):
+    """
+    Format sort (-S) for video downloads.
+    Highest resolution first (capped for 1080/720), then H.264 + AAC whenever
+    YouTube offers them at that resolution: AV1/VP9 in MP4 is poorly supported
+    by video editors and some players. 'best' still takes 4K VP9/AV1 when it
+    exists, since YouTube has no H.264 above 1080p.
+    """
+    resolution = f"res:{quality}" if quality in ("1080", "720") else "res"
+    return f"{resolution},fps,vcodec:h264,acodec:aac"
 
 
 def write_temp_cookies_file(cookies_txt):
@@ -167,6 +268,26 @@ COOKIE_FALLBACK_ERRORS = (
 def is_cookie_fallback_error(error_lines):
     text = " ".join(error_lines).lower()
     return any(marker in text for marker in COOKIE_FALLBACK_ERRORS)
+
+
+def summarize_ytdlp_error(stderr_text, max_length=200):
+    """Turn yt-dlp's stderr into a short message the popup can show."""
+    errors = [
+        line.strip()[len("ERROR:"):].strip()
+        for line in (stderr_text or "").splitlines()
+        if line.strip().startswith("ERROR:")
+    ]
+    if not errors:
+        return ""
+    message = errors[-1]
+    if message.startswith("Unsupported URL"):
+        return "No downloadable media detected on this page"
+    # Drop the "[youtube] VIDEO_ID: " prefix and yt-dlp's CLI-only hint
+    message = re.sub(r"^\[[^\]]+\]\s*(?:[\w-]+:\s+)?", "", message)
+    message = message.replace(" Use --list-formats for a list of available formats", "")
+    if len(message) > max_length:
+        message = message[: max_length - 1].rstrip() + "…"
+    return message
 
 
 def cleanup_cookies_file(path):
@@ -1031,13 +1152,12 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
             target_dir = downloads_dir / "Video"
             os.makedirs(target_dir, exist_ok=True)
             output_template = str(target_dir / "%(title)s.%(ext)s")
-            video_format = video_format_for_quality(quality)
-
             cmd = [
                 "yt-dlp",
                 "--no-warnings",
                 "--newline",
-                "--format", video_format,
+                "--format", VIDEO_FORMAT,
+                "--format-sort", video_format_sort(quality),
                 "--merge-output-format", "mp4",
                 "--embed-metadata",
                 "--embed-thumbnail",
@@ -1055,6 +1175,8 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
                     "--sub-langs", "fr,en",
                     "--convert-subs", "srt"
                 ])
+
+        wait_for_ytdlp_update(progress_callback)
 
         cookie_args = build_cookie_args(cookies_from_browser, cookies_file)
         return_code, error_lines, last_file = run_ytdlp(cmd + cookie_args + [url], progress_callback)
@@ -1102,6 +1224,16 @@ def download_media(url, format_type, progress_callback, quality="best", custom_p
 
 def main():
     """Read continuous messages from Chrome, process them."""
+    start_ytdlp_auto_update()
+    try:
+        message_loop()
+    finally:
+        # Don't exit (and kill pip) halfway through a yt-dlp update.
+        if ytdlp_update_lock.acquire(timeout=300):
+            ytdlp_update_lock.release()
+
+
+def message_loop():
     while True:
         message = read_message()
 
@@ -1128,6 +1260,8 @@ def main():
                 continue
             
             try:
+                wait_for_ytdlp_update()
+
                 # Use yt-dlp to get video metadata
                 cookies_file = write_temp_cookies_file(message.get("cookiesTxt"))
                 cmd = ["yt-dlp", "-j", "--no-playlist", "--flat-playlist"]
@@ -1143,14 +1277,16 @@ def main():
                 finally:
                     cleanup_cookies_file(cookies_file)
                 
-                # If it fails to get JSON, we don't throw an error, we just send generic info
+                # No metadata: keep the buttons usable, but say why when yt-dlp told us
                 if result.returncode != 0 or not result.stdout.strip():
+                    info_error = summarize_ytdlp_error(result.stderr)
                     send_message({
                         "status": "info_result",
-                        "title": "Supported Media Found",
+                        "title": "Media info unavailable" if info_error else "Supported Media Found",
                         "thumbnail": "",
                         "duration": "",
-                        "uploader": "Generic Site",
+                        "uploader": "" if info_error else "Generic Site",
+                        "infoError": info_error,
                     })
                     continue
                 
@@ -1516,18 +1652,9 @@ def main():
 
         elif action == "update_ytdlp":
             try:
-                cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"]
-                result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
-                if result.returncode == 0:
-                    send_message({"status": "update_ok", "detail": "yt-dlp updated successfully!"})
-                else:
-                    cmd_fb = ["yt-dlp", "-U"]
-                    result_fb = subprocess.run(cmd_fb, capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
-                    if result_fb.returncode == 0:
-                        send_message({"status": "update_ok", "detail": "yt-dlp updated successfully!"})
-                    else:
-                        err = result.stderr.strip() or result_fb.stderr.strip() or "Unknown error"
-                        send_message({"status": "update_error", "detail": f"Failed to update: {err}"})
+                with ytdlp_update_lock:
+                    ok, detail = update_ytdlp()
+                send_message({"status": "update_ok" if ok else "update_error", "detail": detail})
             except Exception as e:
                 send_message({"status": "update_error", "detail": str(e)})
 

@@ -8,12 +8,12 @@ YouDL is a powerful, minimalist browser extension that serves as a **GUI for [yt
 
 - **Universal Compatibility**: Supports every site supported by `yt-dlp`.
 - **Dynamic Previews**: Automatically fetches video thumbnails, titles, and duration.
-- **Quality Selection**: Choose between high-bitrate MP3 or specific Video resolutions (1080p, 720p).
+- **Quality Selection**: Choose between high-bitrate MP3 or specific Video resolutions (1080p, 720p). Videos are saved as H.264 + AAC MP4 whenever available, for editor compatibility.
 - **Premium UI**: Modern Glassmorphism design with smooth animations.
 - **Advanced Trimmer**: Lossless trimming (`-c copy`) with a premium interface, interactive waveform, vinyl visualizer for audio, editable timecodes, and magnetic snapping.
 - **Custom Settings**: Change your download directory or import local media files for trimming via the native Windows file picker.
 - **Native Integration**: Works directly from your browser toolbar.
-- **Fast & Reliable**: Leverages the power of `yt-dlp` backend.
+- **Fast & Reliable**: Leverages the power of `yt-dlp` backend, which the native host keeps up to date automatically (checked once a week).
 
 ## ⚠️ Why isn't this on the Chrome Web Store?
 
@@ -34,6 +34,10 @@ The tool requires **Python** and **FFmpeg** installed on your PC:
 - **FFmpeg** — [ffmpeg.org](https://ffmpeg.org/download.html) or install via terminal:
   ```
   winget install ffmpeg
+  ```
+- **Deno** (or Node.js) — needed by `yt-dlp` to download from YouTube:
+  ```
+  winget install DenoLand.Deno
   ```
 
 ### 2. Download YouDL

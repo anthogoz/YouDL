@@ -30,9 +30,22 @@ if %ERRORLEVEL% NEQ 0 (
 )
 echo.
 
-REM 3. Install/Update yt-dlp
+REM 2b. Check JavaScript runtime (yt-dlp needs one for YouTube)
+set "JS_RUNTIME="
+where deno >nul 2>&1 && set "JS_RUNTIME=Deno"
+if not defined JS_RUNTIME (where node >nul 2>&1 && set "JS_RUNTIME=Node.js")
+if defined JS_RUNTIME (
+    echo [OK] JavaScript runtime found: %JS_RUNTIME%
+) else (
+    echo [WARNING] No JavaScript runtime found, Deno or Node.js.
+    echo           yt-dlp needs one to download from YouTube.
+    echo           Install it, for example using: winget install DenoLand.Deno
+)
+echo.
+
+REM 3. Install/Update yt-dlp, with yt-dlp-ejs which solves YouTube's JS challenges
 echo [INFO] Installing or updating yt-dlp...
-python -m pip install -q -U yt-dlp
+python -m pip install -q -U "yt-dlp[default]"
 if %ERRORLEVEL% NEQ 0 (
     echo [WARNING] Failed to update yt-dlp.
 ) else (
